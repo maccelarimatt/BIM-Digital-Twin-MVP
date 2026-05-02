@@ -1,0 +1,94 @@
+{
+  "projectId": "apartment-mvp-001",
+  "projectName": "Apartment Digital Twin MVP",
+  "ifcSourceFile": "model/exports/apartment.ifc",
+  "schemaVersion": "0.1.0",
+  "assets": [
+    { "id": "space_lounge",   "type": "space", "name": "Lounge",   "area_m2": 18 },
+    { "id": "space_kitchen",  "type": "space", "name": "Kitchen",  "area_m2": 8 },
+    { "id": "space_bedroom",  "type": "space", "name": "Bedroom",  "area_m2": 14 },
+    { "id": "space_bathroom", "type": "space", "name": "Bathroom", "area_m2": 5 },
+
+    {
+      "id": "db_main",
+      "type": "db_board",
+      "name": "DB-1",
+      "spaceId": "space_kitchen",
+      "voltage_v": 230,
+      "phases": 1,
+      "rated_current_a": 60
+    },
+
+    {
+      "id": "ups_main",
+      "type": "ups",
+      "name": "UPS-1",
+      "spaceId": "space_lounge",
+      "rated_power_va": 1500,
+      "battery_capacity_wh": 900,
+      "protectedCircuitIds": ["circuit_essential"]
+    },
+
+    {
+      "id": "circuit_lights_general",
+      "type": "circuit",
+      "name": "Lights General",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 10,
+      "loadIds": ["load_light_lounge", "load_light_bedroom", "load_light_bathroom"]
+    },
+    {
+      "id": "circuit_plugs_general",
+      "type": "circuit",
+      "name": "Plugs General",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 20,
+      "loadIds": ["load_tv", "load_microwave"]
+    },
+    {
+      "id": "circuit_kitchen",
+      "type": "circuit",
+      "name": "Kitchen Plugs and Lights",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 20,
+      "loadIds": ["load_light_kitchen", "load_kettle"]
+    },
+    {
+      "id": "circuit_aircon",
+      "type": "circuit",
+      "name": "Aircon",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 16,
+      "loadIds": ["load_aircon"]
+    },
+    {
+      "id": "circuit_geyser",
+      "type": "circuit",
+      "name": "Geyser",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 20,
+      "loadIds": ["load_geyser"]
+    },
+    {
+      "id": "circuit_essential",
+      "type": "circuit",
+      "name": "Essential (UPS-backed)",
+      "parentBoardId": "db_main",
+      "breaker_rating_a": 10,
+      "upsBackedBy": "ups_main",
+      "loadIds": ["load_router", "load_fridge"]
+    },
+
+    { "id": "load_light_lounge",   "type": "load", "name": "Lounge Lights",   "spaceId": "space_lounge",   "loadType": "lighting",          "parentCircuitId": "circuit_lights_general", "rated_power_w": 60,   "criticality": "standard" },
+    { "id": "load_light_bedroom",  "type": "load", "name": "Bedroom Lights",  "spaceId": "space_bedroom",  "loadType": "lighting",          "parentCircuitId": "circuit_lights_general", "rated_power_w": 40,   "criticality": "standard" },
+    { "id": "load_light_bathroom", "type": "load", "name": "Bathroom Lights", "spaceId": "space_bathroom", "loadType": "lighting",          "parentCircuitId": "circuit_lights_general", "rated_power_w": 30,   "criticality": "standard" },
+    { "id": "load_light_kitchen",  "type": "load", "name": "Kitchen Lights",  "spaceId": "space_kitchen",  "loadType": "lighting",          "parentCircuitId": "circuit_kitchen",        "rated_power_w": 80,   "criticality": "standard" },
+    { "id": "load_tv",             "type": "load", "name": "TV",              "spaceId": "space_lounge",   "loadType": "it_equipment",      "parentCircuitId": "circuit_plugs_general",  "rated_power_w": 100,  "criticality": "standard" },
+    { "id": "load_microwave",      "type": "load", "name": "Microwave",       "spaceId": "space_kitchen",  "loadType": "kitchen_appliance", "parentCircuitId": "circuit_plugs_general",  "rated_power_w": 800,  "criticality": "standard" },
+    { "id": "load_kettle",         "type": "load", "name": "Kettle",          "spaceId": "space_kitchen",  "loadType": "kitchen_appliance", "parentCircuitId": "circuit_kitchen",        "rated_power_w": 2200, "criticality": "standard" },
+    { "id": "load_aircon",         "type": "load", "name": "Aircon",          "spaceId": "space_lounge",   "loadType": "hvac",              "parentCircuitId": "circuit_aircon",         "rated_power_w": 1500, "criticality": "standard" },
+    { "id": "load_geyser",         "type": "load", "name": "Geyser",          "spaceId": "space_bathroom", "loadType": "water_heating",     "parentCircuitId": "circuit_geyser",         "rated_power_w": 3000, "criticality": "standard" },
+    { "id": "load_router",         "type": "load", "name": "Router",          "spaceId": "space_lounge",   "loadType": "it_equipment",      "parentCircuitId": "circuit_essential",      "rated_power_w": 15,   "criticality": "critical" },
+    { "id": "load_fridge",         "type": "load", "name": "Fridge",          "spaceId": "space_kitchen",  "loadType": "kitchen_appliance", "parentCircuitId": "circuit_essential",      "rated_power_w": 150,  "criticality": "important" }
+  ]
+}

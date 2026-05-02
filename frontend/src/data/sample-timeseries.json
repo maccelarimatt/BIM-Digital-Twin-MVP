@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "0.1.0",
+  "metadata": {
+    "name": "loadshedding_stage4_demo",
+    "description": "Representative 20-second slice showing a loadshedding event at t=5s. UPS-backed essential circuit transfers cleanly; all other circuits drop to zero. Real Simulink output would cover the full 2.5-hour stage with restoration.",
+    "startTime": "2026-05-02T18:00:00Z",
+    "sampleRateHz": 1,
+    "durationSeconds": 20,
+    "scenario": "stage4_loadshedding"
+  },
+  "channels": [
+    { "id": "ch_lights_general_p",   "assetId": "circuit_lights_general", "type": "power_w",     "unit": "W", "description": "Lights general circuit power" },
+    { "id": "ch_plugs_general_p",    "assetId": "circuit_plugs_general",  "type": "power_w",     "unit": "W", "description": "Plugs general circuit power" },
+    { "id": "ch_kitchen_p",          "assetId": "circuit_kitchen",        "type": "power_w",     "unit": "W", "description": "Kitchen circuit power" },
+    { "id": "ch_aircon_p",           "assetId": "circuit_aircon",         "type": "power_w",     "unit": "W", "description": "Aircon circuit power" },
+    { "id": "ch_geyser_p",           "assetId": "circuit_geyser",         "type": "power_w",     "unit": "W", "description": "Geyser circuit power" },
+    { "id": "ch_essential_p",        "assetId": "circuit_essential",      "type": "power_w",     "unit": "W", "description": "Essential (UPS-backed) circuit power" },
+    { "id": "ch_essential_state",    "assetId": "circuit_essential",      "type": "state",       "unit": "",  "description": "Source feeding the essential circuit" },
+    { "id": "ch_db_state",           "assetId": "db_main",                "type": "state",       "unit": "",  "description": "DB main incomer state" },
+    { "id": "ch_ups_soc",            "assetId": "ups_main",               "type": "soc_percent", "unit": "%", "description": "UPS battery state of charge" }
+  ],
+  "samples": [
+    { "t": 0,  "v": [130, 100, 80, 1500, 0, 165, "grid",     "grid",     100.0] },
+    { "t": 1,  "v": [130, 100, 80, 1500, 0, 165, "grid",     "grid",     100.0] },
+    { "t": 2,  "v": [130, 100, 80, 1500, 0, 165, "grid",     "grid",     100.0] },
+    { "t": 3,  "v": [130, 100, 80, 1500, 0, 165, "grid",     "grid",     100.0] },
+    { "t": 4,  "v": [130, 100, 80, 1500, 0, 165, "grid",     "grid",     100.0] },
+    { "t": 5,  "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.95] },
+    { "t": 6,  "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.90] },
+    { "t": 7,  "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.85] },
+    { "t": 8,  "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.80] },
+    { "t": 9,  "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.75] },
+    { "t": 10, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.70] },
+    { "t": 11, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.65] },
+    { "t": 12, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.60] },
+    { "t": 13, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.55] },
+    { "t": 14, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.50] },
+    { "t": 15, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.45] },
+    { "t": 16, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.40] },
+    { "t": 17, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.35] },
+    { "t": 18, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.30] },
+    { "t": 19, "v": [0,   0,   0,  0,    0, 165, "ups",      "loadshed", 99.25] }
+  ]
+}

@@ -1,0 +1,50 @@
+# Node / Vite
+node_modules/
+dist/
+*.log
+.vite/
+.env
+.env.local
+
+# Blender
+*.blend1
+*.blend2
+*.blend@
+*.~*
+__MACOSX
+
+# MATLAB / Simulink
+*.asv
+*.autosave
+slprj/
+*.slxc
+*.mexw64
+*.mexa64
+*.mexmaci64
+
+# Python (in case used for bridges or scripts)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Build artefacts that should be regenerated, not committed
+# Note: keep IFC and glTF exports under model/exports/ committed,
+# since they're inputs to the frontend, but exclude intermediate
+# conversion files.
+model/exports/*.tmp
+model/exports/cache/
+
+# Large simulation outputs — commit only curated playback files
+simulation/output/raw/
