@@ -38,6 +38,7 @@ venv/
 Thumbs.db
 .DS_Store
 desktop.ini
+CLAUDE.md
 
 # Build artefacts that should be regenerated, not committed
 # Note: keep IFC and glTF exports under model/exports/ committed,
