@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(winget --version)",
+      "Bash(choco --version)",
+      "Bash(scoop --version)",
+      "Bash(python3 -m pip --version)",
+      "Bash(net session *)",
+      "Bash(where python3 *)",
+      "Bash(python3 -m pip install --user \"paho-mqtt>=2.0\")",
+      "Bash(winget search *)",
+      "Bash(winget install *)",
+      "Bash(winget list *)",
+      "Read(//c/Program Files/mosquitto/**)",
+      "Read(//c/Program Files \\(x86\\)/**)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto.exe\" --help)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_pub.exe\" --help)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_sub.exe\" --help)",
+      "Read(//c/Program Files/MATLAB/R2026a/extern/engines/python/**)",
+      "Bash(python3 -m pip install --user .)",
+      "Bash(mkdir -p /tmp/matlabengine)",
+      "Bash(cp -r \"/c/Program Files/MATLAB/R2026a/extern/engines/python/.\" /tmp/matlabengine/)",
+      "Read(//tmp/**)",
+      "Bash(python3 -m pip index versions matlabengine)",
+      "Bash(python3 -m pip install --user \"matlabengine==26.1.12\")",
+      "Bash(python3 -c \"import matlab; import matlab.engine; print\\('matlab.engine import OK'\\); print\\('module file:', matlab.engine.__file__\\)\")",
+      "Bash(mosquitto -h)",
+      "Bash(mosquitto_pub --help)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto.exe\" -c bridge/mosquitto.conf -v)",
+      "Bash(netstat -ano)",
+      "Bash(tasklist /FI \"PID eq 6592\")",
+      "Bash(sc query *)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_sub.exe\" -h localhost -p 1883 -t \"test/hello\" -C 1 -W 10)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_pub.exe\" -h localhost -p 1883 -t \"test/hello\" -m \"round trip works\")",
+      "Bash(python3 -m py_compile matlab_session.py mqtt_client.py topic_map.py bridge.py)",
+      "Bash(python3 -c ' *)"
+    ],
+    "additionalDirectories": [
+      "\\tmp"
+    ]
+  }
+}

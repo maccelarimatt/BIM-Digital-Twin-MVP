@@ -1,0 +1,12 @@
+# Python dependencies for the apartment digital twin MQTT/MATLAB bridge.
+#
+# Install with:
+#     python -m pip install --user -r bridge/requirements.txt
+#
+# NOTE: matlab.engine (PyPI package name: matlabengine) is installed
+# separately and must match the installed MATLAB release. For MATLAB
+# R2026a use `matlabengine==26.1.12`. It is intentionally NOT pinned
+# here because the correct version depends on which MATLAB is on the
+# machine, not on the Python project.
+
+paho-mqtt>=2.0,<3.0
