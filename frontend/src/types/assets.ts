@@ -96,6 +96,6 @@ export interface AssetRegister {
   /** Source IFC file the register was derived from, if applicable. */
   ifcSourceFile?: string;
   /** Schema version for forward compatibility. */
-  schemaVersion: '0.1.0';
+  schemaVersion: '0.2.1';
   assets: Asset[];
 }

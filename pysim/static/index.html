@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Apartment simulator (test GUI)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; max-width: 1000px;
+         color: #222; }
+  h1 { margin: 0 0 4px 0; font-size: 22px; }
+  .sub { color: #666; margin-bottom: 18px; font-size: 13px; }
+  section { border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px;
+            margin-bottom: 14px; }
+  section h2 { margin: 0 0 10px 0; font-size: 15px; text-transform: uppercase;
+               letter-spacing: 0.5px; color: #555; }
+  .row { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid #bbb;
+           border-radius: 4px; background: #eee; cursor: pointer; }
+  button.on { background: #2e7d32; color: white; border-color: #2e7d32; }
+  button.off { background: #eee; color: #444; }
+  button:hover { filter: brightness(0.95); }
+  .conn { font-weight: bold; }
+  .conn.ok { color: #2e7d32; }
+  .conn.bad { color: #c62828; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 10px;
+          font-size: 12px; font-weight: bold; color: white; min-width: 36px;
+          text-align: center; }
+  .pill.grid { background: #2e7d32; }
+  .pill.ups  { background: #ef6c00; }
+  .pill.off  { background: #757575; }
+  .circuit-row { display: grid; grid-template-columns: 220px 90px 70px 1fr;
+                 align-items: center; padding: 5px 0; gap: 8px;
+                 border-bottom: 1px solid #f0f0f0; }
+  .circuit-row:last-child { border-bottom: none; }
+  .circuit-row.grid     { background: #e8f5e9; }
+  .circuit-row.ups      { background: #fff3e0; }
+  .circuit-row.off      { background: #f5f5f5; color: #888; }
+  .circuit-name { font-family: ui-monospace, monospace; font-size: 13px; }
+  .power { text-align: right; font-variant-numeric: tabular-nums; }
+  .ups-bar { width: 280px; height: 18px; background: #e0e0e0; border-radius: 4px;
+             overflow: hidden; display: inline-block; vertical-align: middle; }
+  .ups-bar-fill { height: 100%; background: #1976d2; transition: width 0.2s; }
+  .ups-bar-fill.low { background: #c62828; }
+  .ts-buttons button.on { background: #1976d2; border-color: #1976d2; }
+  code { background: #f4f4f4; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<h1>Apartment behavioural simulator</h1>
+<div class="sub">
+  Test GUI for <code>pysim/server.py</code>. Connection:
+  <span id="conn" class="conn bad">disconnected</span>
+  &nbsp;&middot;&nbsp; sim time:
+  <span id="sim-time">0</span> s
+  &nbsp;&middot;&nbsp; tick rate ~10 Hz.
+</div>
+
+<section>
+  <h2>System</h2>
+  <div class="row">
+    <div>Grid: <strong id="grid-state">?</strong>
+      <button id="grid-toggle">Toggle grid</button>
+    </div>
+    <div>
+      UPS SOC: <strong id="ups-pct">?</strong>%
+      <div class="ups-bar"><div id="ups-bar-fill" class="ups-bar-fill"></div></div>
+    </div>
+    <div class="ts-buttons">
+      Time scale:
+      <button class="time-scale" data-value="1">1x</button>
+      <button class="time-scale" data-value="10">10x</button>
+      <button class="time-scale" data-value="60">60x</button>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Circuits</h2>
+  <div id="circuits"></div>
+</section>
+
+<section>
+  <h2>Appliance loads</h2>
+  <div id="loads" class="row"></div>
+</section>
+
+<section>
+  <h2>Light groups</h2>
+  <div id="lights" class="row"></div>
+</section>
+
+<script>
+"use strict";
+
+const WS_URL = `ws://${location.hostname || "localhost"}:8765`;
+
+const LOADS = [
+  "load_oven", "load_geyser", "load_washing_machine", "load_fridge",
+  "load_plug_1", "load_plug_2", "load_plug_3", "load_plug_4",
+];
+const LIGHT_ROOMS = ["main", "bedroom", "bathroom"];
+const CIRCUIT_ORDER = [
+  "circuit_lights", "circuit_kitchen_power", "circuit_washing_machine",
+  "circuit_geyser", "circuit_general_plugs", "circuit_essential",
+];
+
+let ws = null;
+let lastGridOn = true;
+
+// --- DOM build ------------------------------------------------------------
+
+function buildButtons() {
+  const loadsDiv = document.getElementById("loads");
+  for (const id of LOADS) {
+    const btn = document.createElement("button");
+    btn.textContent = id.replace(/^load_/, "");
+    btn.id = `btn-load-${id}`;
+    btn.className = "off";
+    btn.addEventListener("click", () => {
+      const cur = btn.classList.contains("on");
+      send({ type: "command", target: "load", id, on: !cur });
+    });
+    loadsDiv.appendChild(btn);
+  }
+
+  const lightsDiv = document.getElementById("lights");
+  for (const room of LIGHT_ROOMS) {
+    const btn = document.createElement("button");
+    btn.textContent = `lights ${room}`;
+    btn.id = `btn-lights-${room}`;
+    btn.className = "off";
+    btn.addEventListener("click", () => {
+      const cur = btn.classList.contains("on");
+      send({ type: "command", target: "lights", id: room, on: !cur });
+    });
+    lightsDiv.appendChild(btn);
+  }
+
+  const circuitsDiv = document.getElementById("circuits");
+  for (const c of CIRCUIT_ORDER) {
+    const row = document.createElement("div");
+    row.className = "circuit-row off";
+    row.id = `circuit-${c}`;
+    row.innerHTML = `
+      <span class="circuit-name">${c}</span>
+      <span class="power">0 W</span>
+      <span><span class="pill off">off</span></span>
+      <span></span>`;
+    circuitsDiv.appendChild(row);
+  }
+
+  document.getElementById("grid-toggle").addEventListener("click", () => {
+    send({ type: "command", target: "grid", on: !lastGridOn });
+  });
+
+  for (const btn of document.querySelectorAll(".time-scale")) {
+    btn.addEventListener("click", () => {
+      send({ type: "command", target: "time_scale",
+             value: parseFloat(btn.dataset.value) });
+    });
+  }
+}
+
+// --- State application ---------------------------------------------------
+
+function applyState(s) {
+  lastGridOn = s.grid_on;
+
+  document.getElementById("grid-state").textContent = s.grid_on ? "ON" : "OFF";
+  document.getElementById("sim-time").textContent = s.sim_time_s.toFixed(1);
+
+  const pct = s.ups_soc_percent;
+  document.getElementById("ups-pct").textContent = pct.toFixed(1);
+  const fill = document.getElementById("ups-bar-fill");
+  fill.style.width = `${pct}%`;
+  fill.classList.toggle("low", pct < 20);
+
+  for (const [cid, info] of Object.entries(s.circuits)) {
+    const row = document.getElementById(`circuit-${cid}`);
+    if (!row) continue;
+    row.className = `circuit-row ${info.source}`;
+    row.querySelector(".power").textContent = `${info.power_w.toFixed(0)} W`;
+    const pill = row.querySelector(".pill");
+    pill.textContent = info.source;
+    pill.className = `pill ${info.source}`;
+  }
+
+  for (const id of LOADS) {
+    const btn = document.getElementById(`btn-load-${id}`);
+    const on = !!s.loads[id];
+    btn.classList.toggle("on", on);
+    btn.classList.toggle("off", !on);
+  }
+  for (const room of LIGHT_ROOMS) {
+    const btn = document.getElementById(`btn-lights-${room}`);
+    const on = !!s.lights[room];
+    btn.classList.toggle("on", on);
+    btn.classList.toggle("off", !on);
+  }
+
+  for (const btn of document.querySelectorAll(".time-scale")) {
+    btn.classList.toggle("on",
+      parseFloat(btn.dataset.value) === s.time_scale);
+  }
+}
+
+// --- WebSocket lifecycle -------------------------------------------------
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function setConn(state) {
+  const el = document.getElementById("conn");
+  el.textContent = state;
+  el.className = "conn " + (state === "connected" ? "ok" : "bad");
+}
+
+function connect() {
+  setConn("connecting...");
+  ws = new WebSocket(WS_URL);
+  ws.addEventListener("open",    () => setConn("connected"));
+  ws.addEventListener("close",   () => { setConn("disconnected"); setTimeout(connect, 1000); });
+  ws.addEventListener("error",   () => setConn("error"));
+  ws.addEventListener("message", e => {
+    try {
+      const msg = JSON.parse(e.data);
+      if (msg.type === "state") applyState(msg);
+    } catch (err) {
+      console.warn("bad message", err);
+    }
+  });
+}
+
+buildButtons();
+connect();
+</script>
+</body>
+</html>

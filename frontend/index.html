@@ -4,10 +4,24 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
+    <title>Apartment Digital Twin</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="viewer"></div>
+      <aside id="panel">
+        <header>
+          <h1>Apartment twin</h1>
+          <div class="conn-status" id="conn">disconnected</div>
+        </header>
+        <section id="system"></section>
+        <section id="circuits"></section>
+        <section id="loads"></section>
+        <section id="lights"></section>
+        <section id="time-scale"></section>
+        <footer id="footer-hint"></footer>
+      </aside>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

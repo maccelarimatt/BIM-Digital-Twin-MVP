@@ -1,0 +1,18 @@
+COLOUR DIAGNOSTIC
+file: C:\Users\mattm\Desktop\BIM-Digital-Twin-MVP\model\apartment.ifc
+
+=== first IfcWall ===
+  IfcWall  Name='Wall'  GlobalId=0uwsullSTC1PfaJeRcVa90
+    typed_by = IfcWallType (Wall)
+    rep id=1150 ident=Axis type=Curve2D
+        item: IfcIndexedPolyCurve (id=1149)  styled_by=[]
+    rep id=1147 ident=Body type=SweptSolid
+        item: IfcExtrudedAreaSolid (id=1146)  styled_by=['Style_IfcWall']
+
+=== first IfcSlab ===
+  IfcSlab  Name='Slab'  GlobalId=25IIdARzv6ceipNdfIrsc$
+    typed_by = IfcSlabType (Floor)
+    rep id=2377 ident=Body type=SweptSolid
+        item: IfcExtrudedAreaSolid (id=2376)  styled_by=['Style_IfcSlab']
+
+Totals: IfcStyledItem=972, IfcSurfaceStyle=34

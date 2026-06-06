@@ -1,0 +1,6 @@
+# Behavioural apartment simulator -- runtime dependencies.
+#
+# Only one. The HTTP server for the static GUI is stdlib (http.server),
+# and the model is pure Python.
+
+websockets>=12.0

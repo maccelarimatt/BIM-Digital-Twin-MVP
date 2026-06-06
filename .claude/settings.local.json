@@ -33,7 +33,13 @@
       "Bash(\"/c/Program Files/mosquitto/mosquitto_sub.exe\" -h localhost -p 1883 -t \"test/hello\" -C 1 -W 10)",
       "Bash(\"/c/Program Files/mosquitto/mosquitto_pub.exe\" -h localhost -p 1883 -t \"test/hello\" -m \"round trip works\")",
       "Bash(python3 -m py_compile matlab_session.py mqtt_client.py topic_map.py bridge.py)",
-      "Bash(python3 -c ' *)"
+      "Bash(python3 -c ' *)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_sub.exe\" -h localhost -p 1883 -v -t \"twin/#\")",
+      "Bash(python3 bridge/bridge.py --dry-run --tick-hz 1)",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_pub.exe\" -h localhost -p 1883 -t \"twin/command/load/load_fridge\" -m \"on\")",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_pub.exe\" -h localhost -p 1883 -t \"twin/command/grid\" -m \"loadshed\")",
+      "Bash(\"/c/Program Files/mosquitto/mosquitto_sub.exe\" -h localhost -p 1883 -v -t \"twin/state/ups/#\")",
+      "Bash(python3 -m py_compile bridge/topic_map.py)"
     ],
     "additionalDirectories": [
       "\\tmp"

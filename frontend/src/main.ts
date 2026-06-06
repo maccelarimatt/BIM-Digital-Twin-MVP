@@ -1,60 +1,92 @@
-import './style.css'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import heroImg from './assets/hero.png'
-import { setupCounter } from './counter.ts'
+/**
+ * Entry point. Boots the 3D viewer, loads the IFC, mounts the side
+ * panel, opens the WebSocket to pysim, and wires state -> markers +
+ * mesh highlighter + panel on every received frame.
+ *
+ * URL flags:
+ *   ?no-markers   suppress the marker overlay (mesh highlighting only)
+ *   ?pick         click the viewer to log world coordinates (helper
+ *                 for filling in markers.json)
+ */
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+import "./style.css";
 
-<div class="ticks"></div>
+import * as OBC from "@thatopen/components";
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+import { MeshHighlighter } from "./highlighter";
+import { MarkerLayer } from "./markers";
+import { Panel } from "./panel";
+import { bootViewer, loadIfc, pickWorldPoint } from "./viewer";
+import { SimClient } from "./websocket";
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+const WS_URL =
+  (import.meta.env.VITE_WS_URL as string | undefined) ??
+  `ws://${location.hostname || "localhost"}:8765`;
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+async function main() {
+  const viewerEl = document.getElementById("viewer");
+  if (!viewerEl) throw new Error("#viewer not found");
+
+  const flags = new URLSearchParams(location.search);
+  const markersEnabled = !flags.has("no-markers");
+
+  const handles = await bootViewer(viewerEl);
+  const markers = markersEnabled ? new MarkerLayer(handles) : null;
+
+  // Highlighter is created after the IFC loads (it needs the model).
+  let highlighter: MeshHighlighter | null = null;
+
+  const client = new SimClient(WS_URL, {
+    onState: (state) => {
+      markers?.update(state);
+      highlighter?.update(state);
+      panel.update(state);
+    },
+    onConn: (s) => panel.setConn(s),
+  });
+  const panel = new Panel(client, markers);
+  client.connect();
+
+  // Load the IFC and, on success, spin up the mesh highlighter.
+  const loaded = await loadIfc(handles);
+  if (loaded) {
+    const fragments = handles.components.get(OBC.FragmentsManager);
+    highlighter = new MeshHighlighter(loaded.model, fragments.core);
+    // Discovery is async (walks all items + reads relations). The WS
+    // callback is null-safe until init() finishes; once it does, the
+    // next tick paints everything. Once discovery is done, also move
+    // the marker labels onto their real IFC centroids so they hover
+    // over the right fixtures.
+    highlighter.init()
+      .then(async () => {
+        if (markers && highlighter) {
+          const positions = await highlighter.getMarkerPositions();
+          markers.reposition(positions);
+        }
+      })
+      .catch((err) => {
+        console.warn("MeshHighlighter.init failed", err);
+      });
+  }
+
+  // ?pick affordance: click in the viewer logs a world-space coordinate
+  // to the console. Helps the user populate src/config/markers.json
+  // against their actual model.
+  if (loaded && flags.has("pick")) {
+    console.info("Pick mode ON. Click in the viewer to log coordinates.");
+    viewerEl.addEventListener("click", (ev) => {
+      const p = pickWorldPoint(handles, ev, loaded.object);
+      if (p) {
+        console.info(
+          `pick: { "x": ${p.x.toFixed(2)}, "y": ${p.y.toFixed(2)}, "z": ${p.z.toFixed(2)} }`,
+        );
+      } else {
+        console.info("pick: no hit");
+      }
+    });
+  }
+}
+
+main().catch((err) => {
+  console.error("Boot failed", err);
+});

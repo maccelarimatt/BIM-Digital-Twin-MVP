@@ -103,7 +103,9 @@ class MqttClient:
         if reason_code == 0:
             logger.info("MQTT connected (reason_code=%s)", reason_code)
             # Re-subscribe on reconnect: paho will not do this for us.
-            for topic in self._handlers:
+            # Snapshot the dict -- main thread may still be calling
+            # subscribe() while the CONNACK is being processed.
+            for topic in list(self._handlers):
                 client.subscribe(topic)
         else:
             logger.error("MQTT connect failed: %s", reason_code)

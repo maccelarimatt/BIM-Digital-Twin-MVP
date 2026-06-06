@@ -1,55 +1,41 @@
 """
-Mapping between MQTT topics and Simulink signals / block paths.
+Mapping between MQTT topics, Simulink control blocks, and Simulink
+workspace signals -- the single source of truth for the bridge.
 
-This module is intentionally pure data: it imports nothing besides the
-standard library and exposes lookup tables plus a few helpers. The
-mappings are derived from two sources of truth in this repo:
-
-    1. frontend/src/data/sample-assets.json  -- the JSON asset register
-       that the brief states is authoritative for asset and circuit IDs
-       on the MQTT side.
-
-    2. simulation/COMPONENT_REFERENCE.md     -- the documented layout
-       of the apartment_electrical.slx Simulink model, which dictates
-       the subsystem names on the Simulink side.
+This module is pure data: stdlib only, lookup tables plus a handful of
+small helpers. The conventions encoded here are dictated by the live
+Simulink model (`simulation/apartment_electrical.slx`) and the asset
+register (`frontend/src/data/sample-assets.json`).
 
 ================================================================
-KNOWN INCONSISTENCY -- ACTION REQUIRED
+Simulink control conventions
 ================================================================
-The two sources above currently disagree on a number of asset IDs.
-COMPONENT_REFERENCE.md claims its IDs match sample-assets.json but in
-practice many do not. Examples of asset IDs present in the JSON
-register but absent from the Simulink model:
+There are two switching components in the model and they use OPPOSITE
+polarities. The bridge MUST use the per-element flag below; do not
+assume a uniform 1=on rule.
 
-    circuit_aircon, load_aircon, load_microwave, load_kettle,
-    load_router, load_tv, load_light_lounge (and the other named lights)
+  Circuit Breaker block  -- active-LOW   (0 = closed/on, 1 = open/off)
+      Used by the grid breaker only (Constant6).
 
-Examples present in the Simulink model but absent from the JSON
-register:
+  SPST Switch block      -- active-HIGH  (1 = closed/on, 0 = open/off)
+      Used by every load and by the room-level light groups.
 
-    Washing_Machine_Circuit, load_oven, load_washing_machine,
-    load_plug_1..4, load_light_main_1..6 and the numbered bedroom /
-    bathroom lights.
-
-Until the schema is reconciled, the mappings below cover only asset
-IDs that exist in BOTH sources, plus a few Simulink-only loads listed
-under SIMULINK_ONLY_LOADS for completeness. These should be cleaned
-up once the asset register is brought into line with the Simulink
-model (or vice versa).
+State signals in the MATLAB base workspace are MATLAB timeseries
+objects. The Simulink model maintains a rolling 50-sample buffer on each
+power signal (~50 ms ≈ 2.5 line cycles), which the bridge averages to
+strip the 100 Hz AC oscillation. `ups_main_soc` is in COULOMBS (full =
+135000 C); the bridge converts to percent. `grid_state` mirrors the raw
+cmd_grid value, so the bridge interprets it active-low to get a sensible
+"is the grid up?" boolean.
 
 ================================================================
-SIMULINK INPORT NAMES -- VERIFY BEFORE USE
+Lights are room-grouped
 ================================================================
-The brief gives one concrete example:
-    twin/command/load/load_fridge -> apartment_electrical/Fridge_Circuit/fridge_state
-The remaining `<load>_state` inport names below follow the same
-convention but have NOT been verified against the actual model.
-Open apartment_electrical.slx in Simulink and confirm the inport names
-before running the bridge against a live engine.
-
-Likewise the SIGNAL_NAMES table assumes the model exposes named
-workspace variables. These names will need to be matched to the actual
-To Workspace block / signal logging configuration in the model.
+The asset register lists 12 individual light assets so each can be a
+separate IFC mesh in the viewer. The Simulink model, however, controls
+lights in three room groups (main, bedroom, bathroom). The bridge
+exposes lights via per-room command topics; individual per-light
+commands are rejected with a clear message in `bridge.py`.
 """
 
 from __future__ import annotations
@@ -65,6 +51,20 @@ from pathlib import Path
 
 MODEL_NAME = "apartment_electrical"
 
+# UPS battery: 24 V × 37.5 A·hr × 3600 s/hr = 135000 coulombs at 100% SOC.
+# See COMPONENT_REFERENCE.md "UPS / BATTERY BACKUP SYSTEM".
+SOC_FULL_COULOMBS = 135000.0
+
+# Set of circuit IDs whose supply is UPS-backed. Used to derive each
+# circuit's source state (`grid` / `ups` / `off`) from the grid_state
+# alone, because source state is not exposed as a Simulink signal.
+# Kept in sync with the UPS asset's `protectedCircuitIds`.
+UPS_BACKED_CIRCUITS: frozenset[str] = frozenset({
+    "circuit_essential",
+    "circuit_lights",
+    "circuit_general_plugs",
+})
+
 # Project root resolved relative to this file (bridge/topic_map.py).
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_PATH = _PROJECT_ROOT / "frontend" / "src" / "data" / "sample-assets.json"
@@ -75,153 +75,90 @@ ASSETS_PATH = _PROJECT_ROOT / "frontend" / "src" / "data" / "sample-assets.json"
 # ---------------------------------------------------------------------------
 
 def load_asset_register(path: Path = ASSETS_PATH) -> dict:
-    """Read the JSON asset register and return it as a dict.
-
-    Raises FileNotFoundError if the register is missing -- the topic
-    map cannot meaningfully be built without it, so failing loudly is
-    the right thing to do.
-    """
+    """Read the JSON asset register and return it as a dict."""
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def asset_ids_by_type(register: dict, type_: str) -> list[str]:
-    """Return the IDs of every asset of `type_` in the register."""
-    return [a["id"] for a in register["assets"] if a["type"] == type_]
-
-
 # ---------------------------------------------------------------------------
-# Command-side mapping  (browser -> Simulink)
+# Control points (commands)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class CommandTarget:
-    """A Simulink block whose parameter is updated by an incoming command.
+class ControlPoint:
+    """A Simulink Constant block whose `Value` parameter controls a load,
+    a light group, or the grid breaker.
 
-    `block_path` is the full Simulink path passed to set_param.
-    `param`     is the dialog parameter to update (almost always 'Value'
-                for a Constant block that gates a downstream switch).
+    `active_low` flips the on/off mapping. See file header.
     """
     block_path: str
-    param: str = "Value"
+    active_low: bool = False
+
+    def raw_value(self, on: bool) -> str:
+        """The string to write to `Value`. set_param needs a string."""
+        if self.active_low:
+            return "0" if on else "1"
+        return "1" if on else "0"
+
+    @property
+    def polarity_label(self) -> str:
+        return "active-low" if self.active_low else "active-high"
 
 
-# Load commands: twin/command/load/<asset_id>  ->  CommandTarget
-#
-# Only asset IDs that are documented in BOTH sample-assets.json AND
-# COMPONENT_REFERENCE.md are included here. Other JSON loads currently
-# have no Simulink counterpart -- see the file header.
-LOAD_COMMAND_TARGETS: dict[str, CommandTarget] = {
-    # Verified by the brief's example.
-    "load_fridge": CommandTarget(f"{MODEL_NAME}/Fridge_Circuit/fridge_state"),
-    # Convention-based; verify the inport name in the .slx before live use.
-    "load_geyser": CommandTarget(f"{MODEL_NAME}/Geyser_Circuit/geyser_state"),
+# Grid -- active-low Circuit Breaker block.
+GRID_CONTROL = ControlPoint(f"{MODEL_NAME}/Constant6", active_low=True)
+
+# Per-asset load controls (active-high SPST switches). Keys are register
+# asset IDs; one entry per load that the model actually exposes.
+LOAD_CONTROLS: dict[str, ControlPoint] = {
+    "load_geyser":          ControlPoint(f"{MODEL_NAME}/Constant2"),
+    "load_oven":            ControlPoint(f"{MODEL_NAME}/Constant1"),
+    "load_washing_machine": ControlPoint(f"{MODEL_NAME}/Constant4"),
+    "load_fridge":          ControlPoint(f"{MODEL_NAME}/Constant5"),
+    "load_plug_1":          ControlPoint(f"{MODEL_NAME}/Constant3"),
+    "load_plug_2":          ControlPoint(f"{MODEL_NAME}/Constant7"),
+    "load_plug_3":          ControlPoint(f"{MODEL_NAME}/Constant8"),
+    "load_plug_4":          ControlPoint(f"{MODEL_NAME}/Constant9"),
 }
 
-# Simulink-only loads from COMPONENT_REFERENCE.md that have no entry in
-# the JSON register today. Listed separately so the user can decide
-# whether to add them to sample-assets.json (preferred -- keeps the
-# register the single source of truth) or drop them from the model.
-SIMULINK_ONLY_LOADS: dict[str, CommandTarget] = {
-    "load_oven":            CommandTarget(f"{MODEL_NAME}/Kitchen_Circuit/oven_state"),
-    "load_washing_machine": CommandTarget(f"{MODEL_NAME}/Washing_Machine_Circuit/washing_machine_state"),
-    "load_plug_1":          CommandTarget(f"{MODEL_NAME}/Plugs_Circuit/plug_1_state"),
-    "load_plug_2":          CommandTarget(f"{MODEL_NAME}/Plugs_Circuit/plug_2_state"),
-    "load_plug_3":          CommandTarget(f"{MODEL_NAME}/Plugs_Circuit/plug_3_state"),
-    "load_plug_4":          CommandTarget(f"{MODEL_NAME}/Plugs_Circuit/plug_4_state"),
+# Per-room light controls (active-high). Lights are NOT controlled
+# per-asset; sending twin/command/load/load_light_main_1 is rejected.
+LIGHT_ROOM_CONTROLS: dict[str, ControlPoint] = {
+    "main":     ControlPoint(f"{MODEL_NAME}/Constant11"),
+    "bedroom":  ControlPoint(f"{MODEL_NAME}/Constant10"),
+    "bathroom": ControlPoint(f"{MODEL_NAME}/Constant"),
 }
 
-# Grid command: twin/command/grid  ->  the Step block that toggles the
-# grid AC source on/off. The brief identifies this as Step1.
-GRID_COMMAND_TARGET = CommandTarget(f"{MODEL_NAME}/Step1", param="After")
 
+# ---------------------------------------------------------------------------
+# State signals (telemetry)
+# ---------------------------------------------------------------------------
 
-def parse_load_value(payload: str) -> int:
-    """Translate an incoming load command payload to a numeric switch
-    setting. Accepts a few common conventions: 'on'/'off', '1'/'0',
-    'true'/'false'. Defaults to 0 on unrecognised input."""
-    p = payload.strip().lower()
-    if p in {"on", "1", "true"}:
-        return 1
-    if p in {"off", "0", "false"}:
-        return 0
-    return 0
+# circuit_id -> MATLAB base-workspace variable name. The Simulink model
+# logs each as a timeseries with a 50-sample rolling buffer of
+# instantaneous AC power; the bridge averages before publishing.
+POWER_SIGNALS: dict[str, str] = {
+    "circuit_lights":          "circuit_lights_power",
+    "circuit_kitchen_power":   "circuit_kitchen_power_power",
+    "circuit_washing_machine": "circuit_washing_machine_power",
+    "circuit_geyser":          "circuit_geyser_power",
+    "circuit_general_plugs":   "circuit_general_plugs_power",
+    "circuit_essential":       "circuit_essential_power",
+}
 
-
-def parse_grid_value(payload: str) -> int:
-    """Translate a grid command payload to 1 (grid up) or 0 (loadshed)."""
-    p = payload.strip().lower()
-    if p in {"up", "on", "1", "grid"}:
-        return 1
-    if p in {"down", "off", "0", "loadshed"}:
-        return 0
-    return 0
+UPS_SOC_SIGNAL = "ups_main_soc"     # coulombs; convert via SOC_FULL_COULOMBS
+GRID_STATE_SIGNAL = "grid_state"    # raw cmd_grid value; active-low
 
 
 # ---------------------------------------------------------------------------
-# State-side mapping  (Simulink -> browser)
+# Topic conventions
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class StateChannel:
-    """A single Simulink workspace signal published to a single MQTT
-    topic.
-
-    `signal_name` must match a variable in the MATLAB base workspace
-    that the running Simulink model updates (e.g. via a To Workspace
-    block with `Save format = Array, Limit data points to last = 1`).
-    """
-    topic: str
-    signal_name: str
-
-
-def build_state_channels(register: dict) -> list[StateChannel]:
-    """Construct the list of state channels the bridge will poll and
-    publish at each tick.
-
-    Power and source_state channels are generated for every circuit in
-    the register so the channel list automatically tracks register
-    changes -- there is no per-circuit hardcoding here.
-
-    The Simulink signal names follow the convention
-        <circuit_id>_power   for power_w
-        <circuit_id>_source  for source_state (a string: grid/ups/off)
-    and must be matched on the Simulink side. See file header.
-    """
-    channels: list[StateChannel] = []
-    for circuit_id in asset_ids_by_type(register, "circuit"):
-        channels.append(StateChannel(
-            topic=f"twin/state/circuit/{circuit_id}/power_w",
-            signal_name=f"{circuit_id}_power",
-        ))
-        channels.append(StateChannel(
-            topic=f"twin/state/circuit/{circuit_id}/source_state",
-            signal_name=f"{circuit_id}_source",
-        ))
-
-    # UPS state of charge -- one per UPS in the register.
-    for ups_id in asset_ids_by_type(register, "ups"):
-        channels.append(StateChannel(
-            topic="twin/state/ups/soc_percent",
-            signal_name=f"{ups_id}_soc",
-        ))
-
-    # Grid state (single value -- the model has one grid source).
-    channels.append(StateChannel(
-        topic="twin/state/grid/state",
-        signal_name="grid_state",
-    ))
-
-    return channels
-
-
-# ---------------------------------------------------------------------------
-# Topic patterns the bridge subscribes to
-# ---------------------------------------------------------------------------
-
+# Subscribe patterns -- the trailing '+' captures the asset_id / room.
 COMMAND_TOPICS = {
-    "load": "twin/command/load/+",   # the trailing '+' is the asset_id
-    "grid": "twin/command/grid",
+    "load":   "twin/command/load/+",
+    "lights": "twin/command/lights/+",
+    "grid":   "twin/command/grid",
 }
 
 
@@ -230,12 +167,90 @@ def asset_id_from_load_topic(topic: str) -> str:
     return topic.rsplit("/", 1)[-1]
 
 
+def room_from_lights_topic(topic: str) -> str:
+    """Pull `<room>` out of a twin/command/lights/<room> topic."""
+    return topic.rsplit("/", 1)[-1]
+
+
+def state_topic_circuit_power(circuit_id: str) -> str:
+    return f"twin/state/circuit/{circuit_id}/power_w"
+
+
+def state_topic_circuit_source(circuit_id: str) -> str:
+    return f"twin/state/circuit/{circuit_id}/source_state"
+
+
+STATE_TOPIC_UPS_SOC = "twin/state/ups/soc_percent"
+STATE_TOPIC_GRID    = "twin/state/grid/state"
+
+
 # ---------------------------------------------------------------------------
-# Convenience aggregator
+# Payload parsing
 # ---------------------------------------------------------------------------
 
-def all_known_load_targets() -> dict[str, CommandTarget]:
-    """LOAD_COMMAND_TARGETS unioned with SIMULINK_ONLY_LOADS. Useful for
-    debug/listing -- bridge.py only treats LOAD_COMMAND_TARGETS as
-    register-blessed."""
-    return {**LOAD_COMMAND_TARGETS, **SIMULINK_ONLY_LOADS}
+def parse_on_off(payload: str) -> bool | None:
+    """Translate a command payload to True (on) / False (off).
+
+    Returns None on unrecognised input so the caller can warn rather than
+    silently misinterpret. Grid uses different vocabulary; see
+    parse_grid_on for that.
+    """
+    p = payload.strip().lower()
+    if p in {"on", "1", "true"}:
+        return True
+    if p in {"off", "0", "false"}:
+        return False
+    return None
+
+
+def parse_grid_on(payload: str) -> bool | None:
+    """Translate a grid command payload to True (grid up) / False (loadshed).
+
+    The bridge converts this to the active-low raw value via
+    GRID_CONTROL.raw_value().
+    """
+    p = payload.strip().lower()
+    if p in {"on", "up", "1", "grid", "true"}:
+        return True
+    if p in {"off", "down", "0", "loadshed", "false"}:
+        return False
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Source-state derivation
+# ---------------------------------------------------------------------------
+
+def derive_source(circuit_id: str, grid_on: bool) -> str:
+    """Return 'grid', 'ups', or 'off' for the given circuit.
+
+    Source state is not a Simulink signal; it is derived from whether
+    the grid is up and whether the circuit is UPS-backed.
+    """
+    if grid_on:
+        return "grid"
+    if circuit_id in UPS_BACKED_CIRCUITS:
+        return "ups"
+    return "off"
+
+
+def coulombs_to_percent(soc_c: float) -> float:
+    """Convert a UPS state-of-charge reading from coulombs to percent."""
+    return (soc_c / SOC_FULL_COULOMBS) * 100.0
+
+
+# ---------------------------------------------------------------------------
+# Listing helper (used by bridge.py for the startup summary table)
+# ---------------------------------------------------------------------------
+
+def control_summary() -> list[tuple[str, str, str]]:
+    """Return rows of (topic, block_path, polarity) covering every
+    command this bridge accepts. Used to print a checkable table at
+    startup."""
+    rows: list[tuple[str, str, str]] = []
+    rows.append(("twin/command/grid", GRID_CONTROL.block_path, GRID_CONTROL.polarity_label))
+    for asset_id, cp in LOAD_CONTROLS.items():
+        rows.append((f"twin/command/load/{asset_id}", cp.block_path, cp.polarity_label))
+    for room, cp in LIGHT_ROOM_CONTROLS.items():
+        rows.append((f"twin/command/lights/{room}", cp.block_path, cp.polarity_label))
+    return rows

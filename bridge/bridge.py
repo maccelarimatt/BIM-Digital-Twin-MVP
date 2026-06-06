@@ -3,27 +3,28 @@ MQTT <-> Simulink bridge for the apartment digital twin MVP.
 
 Run with:
 
-    # Full mode: starts MATLAB, loads apartment_electrical.slx, drives
-    # the live simulation in response to MQTT commands.
+    # Live mode: starts MATLAB, loads apartment_electrical.slx, runs
+    # init_parameters, drives the simulation in response to MQTT
+    # commands, and publishes averaged state at the tick rate.
     python bridge/bridge.py
 
-    # Dry-run mode: skips MATLAB entirely. Logs what it *would* do for
-    # every command received and publishes synthetic state samples on
-    # the state topics. Used to validate the MQTT plumbing in isolation.
+    # Dry-run mode: Python-only stub. Exercises the same averaging,
+    # coulombs-to-percent, and source-derivation logic as live mode so
+    # the MQTT side can be validated without MATLAB.
     python bridge/bridge.py --dry-run
 
 Architecture:
 
-    [Browser]
-        |  twin/command/...
-        v
-    [Mosquitto] -- twin/state/... --> [Browser]
-        ^
-        |  (this process)
-    [bridge.py]
-        |  matlab_session.set_parameter / read_signal
-        v
-    [MATLAB engine] -- set_param / workspace read --> [Simulink]
+    [Browser] -- twin/command/...  -->  [Mosquitto]
+        ^                                   |
+        |                                   v
+    twin/state/...                     [bridge.py]
+        |                                   |
+    [Mosquitto] <-- publishes ----    pause/modify/continue
+                                            |
+                                       [MATLAB engine]
+                                            |
+                                  [apartment_electrical.slx]
 """
 
 from __future__ import annotations
@@ -35,19 +36,25 @@ import sys
 import time
 from typing import Any
 
-from matlab_session import MatlabSession, Session, StubSession
+from matlab_session import MatlabSession, Session, SessionState, StubSession
 from mqtt_client import MqttClient
 from topic_map import (
     COMMAND_TOPICS,
-    GRID_COMMAND_TARGET,
-    LOAD_COMMAND_TARGETS,
-    SIMULINK_ONLY_LOADS,
-    StateChannel,
+    GRID_CONTROL,
+    LIGHT_ROOM_CONTROLS,
+    LOAD_CONTROLS,
+    POWER_SIGNALS,
+    STATE_TOPIC_GRID,
+    STATE_TOPIC_UPS_SOC,
     asset_id_from_load_topic,
-    build_state_channels,
+    control_summary,
+    derive_source,
     load_asset_register,
-    parse_grid_value,
-    parse_load_value,
+    parse_grid_on,
+    parse_on_off,
+    room_from_lights_topic,
+    state_topic_circuit_power,
+    state_topic_circuit_source,
 )
 
 
@@ -55,7 +62,7 @@ logger = logging.getLogger("bridge")
 
 
 # ---------------------------------------------------------------------------
-# CLI
+# CLI / logging
 # ---------------------------------------------------------------------------
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -63,7 +70,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="MQTT <-> Simulink bridge for the apartment digital twin",
     )
     p.add_argument("--dry-run", action="store_true",
-                   help="Skip MATLAB. Log commands and publish synthetic state.")
+                   help="Skip MATLAB. Use the Python stub.")
     p.add_argument("--host", default="localhost",
                    help="MQTT broker host (default: localhost)")
     p.add_argument("--port", type=int, default=1883,
@@ -82,6 +89,18 @@ def configure_logging() -> None:
     )
 
 
+def print_control_table() -> None:
+    """Eyeball-checkable table of every command topic the bridge accepts
+    and how it maps to a Simulink Constant block."""
+    rows = control_summary()
+    topic_w = max(len(r[0]) for r in rows)
+    block_w = max(len(r[1]) for r in rows)
+    logger.info("Control mapping (%d entries):", len(rows))
+    logger.info("  %-*s  %-*s  %s", topic_w, "TOPIC", block_w, "BLOCK PATH", "POLARITY")
+    for topic, block, polarity in rows:
+        logger.info("  %-*s  %-*s  %s", topic_w, topic, block_w, block, polarity)
+
+
 # ---------------------------------------------------------------------------
 # Bridge
 # ---------------------------------------------------------------------------
@@ -90,11 +109,9 @@ class Bridge:
     """Glues the MQTT client and the (real or stub) MATLAB session."""
 
     def __init__(self, session: Session, mqtt: MqttClient,
-                 state_channels: list[StateChannel],
                  tick_hz: float, dry_run: bool):
         self.session = session
         self.mqtt = mqtt
-        self.state_channels = state_channels
         self.tick_interval = 1.0 / tick_hz
         self.dry_run = dry_run
         self._stop = False
@@ -104,52 +121,80 @@ class Bridge:
     # ------------------------------------------------------------------
     def on_load_command(self, topic: str, payload: str) -> None:
         asset_id = asset_id_from_load_topic(topic)
-        target = LOAD_COMMAND_TARGETS.get(asset_id)
-        if target is None:
-            # Allow Simulink-only loads through too -- they are
-            # documented in COMPONENT_REFERENCE.md even if not in the
-            # JSON register yet.
-            target = SIMULINK_ONLY_LOADS.get(asset_id)
-        if target is None:
-            logger.warning("Load command for unknown asset_id %r ignored", asset_id)
+        cp = LOAD_CONTROLS.get(asset_id)
+        if cp is None:
+            # Common foot-gun: dashboard sends per-light asset IDs.
+            if asset_id.startswith("load_light_"):
+                logger.warning(
+                    "Load command for %s ignored -- lights are room-grouped. "
+                    "Use twin/command/lights/main|bedroom|bathroom instead.",
+                    asset_id,
+                )
+            else:
+                logger.warning("Load command for unknown asset_id %r ignored", asset_id)
             return
 
-        value = parse_load_value(payload)
-        logger.info("CMD load %s = %s -> %s", asset_id, value, target.block_path)
-        try:
-            self.session.set_parameter(target.block_path, value)
-        except Exception:  # noqa: BLE001
-            logger.exception("set_parameter failed for %s", target.block_path)
+        on = parse_on_off(payload)
+        if on is None:
+            logger.warning("Unparseable load payload %r on %s", payload, topic)
             return
+        raw = cp.raw_value(on)
+        logger.info("CMD load %s = %s (raw %s, %s) -> %s",
+                    asset_id, "on" if on else "off", raw, cp.polarity_label, cp.block_path)
+        self._safe_set(cp.block_path, raw)
 
-        # In dry-run, echo a state message so end-to-end MQTT plumbing
-        # is observable from a single mosquitto_sub session.
-        if self.dry_run:
-            self._publish_command_echo(asset_id, value)
+    def on_lights_command(self, topic: str, payload: str) -> None:
+        room = room_from_lights_topic(topic)
+        cp = LIGHT_ROOM_CONTROLS.get(room)
+        if cp is None:
+            logger.warning("Lights command for unknown room %r ignored", room)
+            return
+        on = parse_on_off(payload)
+        if on is None:
+            logger.warning("Unparseable lights payload %r on %s", payload, topic)
+            return
+        raw = cp.raw_value(on)
+        logger.info("CMD lights %s = %s (raw %s, %s) -> %s",
+                    room, "on" if on else "off", raw, cp.polarity_label, cp.block_path)
+        self._safe_set(cp.block_path, raw)
 
     def on_grid_command(self, topic: str, payload: str) -> None:
-        value = parse_grid_value(payload)
-        logger.info("CMD grid = %s -> %s", value, GRID_COMMAND_TARGET.block_path)
+        on = parse_grid_on(payload)
+        if on is None:
+            logger.warning("Unparseable grid payload %r on %s", payload, topic)
+            return
+        raw = GRID_CONTROL.raw_value(on)
+        logger.info("CMD grid = %s (raw %s, %s) -> %s",
+                    "on" if on else "off", raw, GRID_CONTROL.polarity_label,
+                    GRID_CONTROL.block_path)
+        self._safe_set(GRID_CONTROL.block_path, raw)
+
+    def _safe_set(self, block_path: str, raw: str) -> None:
         try:
-            self.session.set_parameter(GRID_COMMAND_TARGET.block_path, value)
+            self.session.set_parameter(block_path, raw)
         except Exception:  # noqa: BLE001
-            logger.exception("set_parameter failed for grid")
+            logger.exception("set_parameter failed for %s", block_path)
+
+    # ------------------------------------------------------------------
+    # State poll + publish
+    # ------------------------------------------------------------------
+    def _publish_state_tick(self) -> None:
+        try:
+            state: SessionState = self.session.read_all_state()
+        except Exception:  # noqa: BLE001
+            logger.exception("read_all_state failed; skipping tick")
             return
 
-        if self.dry_run:
-            # Mirror the grid command onto the grid state topic.
-            state = "grid" if value == 1 else "loadshed"
-            self.mqtt.publish("twin/state/grid/state", state)
+        # Per-circuit power and derived source state.
+        for circuit_id in POWER_SIGNALS:
+            power = state.powers_w.get(circuit_id, 0.0)
+            self.mqtt.publish(state_topic_circuit_power(circuit_id), f"{power:.2f}")
+            source = derive_source(circuit_id, state.grid_on)
+            self.mqtt.publish(state_topic_circuit_source(circuit_id), source)
 
-    def _publish_command_echo(self, asset_id: str, value: int) -> None:
-        """Dry-run only: turn a load command into a synthetic state
-        message on the corresponding circuit's source_state topic so
-        the end-to-end test can observe a state-side reaction."""
-        # We do not maintain a full circuit map in dry-run; publish a
-        # generic ack topic that is easy to subscribe to with
-        # `mosquitto_sub -t twin/state/#`.
-        ack_topic = f"twin/state/load/{asset_id}/echo"
-        self.mqtt.publish(ack_topic, "on" if value == 1 else "off")
+        # UPS SOC and grid state.
+        self.mqtt.publish(STATE_TOPIC_UPS_SOC, f"{state.ups_soc_percent:.2f}")
+        self.mqtt.publish(STATE_TOPIC_GRID, "on" if state.grid_on else "off")
 
     # ------------------------------------------------------------------
     # Main loop
@@ -158,10 +203,9 @@ class Bridge:
         self.session.start_simulation()
         self.mqtt.connect()
 
-        # Subscribe to command topics. Wildcards are handled inside
-        # MqttClient.
-        self.mqtt.subscribe(COMMAND_TOPICS["load"], self.on_load_command)
-        self.mqtt.subscribe(COMMAND_TOPICS["grid"], self.on_grid_command)
+        self.mqtt.subscribe(COMMAND_TOPICS["load"],   self.on_load_command)
+        self.mqtt.subscribe(COMMAND_TOPICS["lights"], self.on_lights_command)
+        self.mqtt.subscribe(COMMAND_TOPICS["grid"],   self.on_grid_command)
 
         logger.info("Bridge running. Publishing state at %.1f Hz. Ctrl+C to stop.",
                     1.0 / self.tick_interval)
@@ -169,11 +213,6 @@ class Bridge:
         next_tick = time.monotonic()
         while not self._stop:
             self._publish_state_tick()
-
-            # Real-time pacing: schedule the next tick on a fixed
-            # interval and sleep for the remainder. If we have fallen
-            # behind, log it and re-baseline rather than running flat
-            # out trying to catch up.
             next_tick += self.tick_interval
             slack = next_tick - time.monotonic()
             if slack > 0:
@@ -182,25 +221,16 @@ class Bridge:
                 logger.warning("Tick overran by %.3f s; re-baselining", -slack)
                 next_tick = time.monotonic()
 
-    def _publish_state_tick(self) -> None:
-        for ch in self.state_channels:
-            value = self.session.read_signal(ch.signal_name)
-            if value is None:
-                continue
-            self.mqtt.publish(ch.topic, value)
-
     # ------------------------------------------------------------------
     # Shutdown
     # ------------------------------------------------------------------
     def request_stop(self, *_: Any) -> None:
-        """Signal handler for SIGINT/SIGTERM."""
         if self._stop:
             return
         logger.info("Shutdown requested")
         self._stop = True
 
     def shutdown(self) -> None:
-        """Best-effort teardown. Safe to call even if startup failed."""
         try:
             self.mqtt.disconnect()
         except Exception:  # noqa: BLE001
@@ -220,10 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()
 
     register = load_asset_register()
-    state_channels = build_state_channels(register)
-    logger.info("Loaded asset register %s (schema %s) with %d state channels",
+    logger.info("Loaded asset register %s (schema %s) with %d assets",
                 register["projectId"], register["schemaVersion"],
-                len(state_channels))
+                len(register["assets"]))
+    print_control_table()
 
     session: Session = StubSession() if args.dry_run else MatlabSession()
     mqtt = MqttClient(host=args.host, port=args.port)
@@ -231,7 +261,6 @@ def main(argv: list[str] | None = None) -> int:
     bridge = Bridge(
         session=session,
         mqtt=mqtt,
-        state_channels=state_channels,
         tick_hz=args.tick_hz,
         dry_run=args.dry_run,
     )
