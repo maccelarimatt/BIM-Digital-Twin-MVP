@@ -16,6 +16,7 @@ import * as OBC from "@thatopen/components";
 import { MeshHighlighter } from "./highlighter";
 import { MarkerLayer } from "./markers";
 import { Panel } from "./panel";
+import { applyArchitecturalStyling } from "./sceneMaterials";
 import { bootViewer, loadIfc, pickWorldPoint } from "./viewer";
 import { SimClient } from "./websocket";
 
@@ -51,6 +52,11 @@ async function main() {
   const loaded = await loadIfc(handles);
   if (loaded) {
     const fragments = handles.components.get(OBC.FragmentsManager);
+    // Apply per-IFC-class architectural colouring once, BEFORE wiring
+    // the live highlighter -- the highlighter overrides on its tagged
+    // assets every tick, so order matters.
+    await applyArchitecturalStyling(loaded.model, fragments.core);
+
     highlighter = new MeshHighlighter(loaded.model, fragments.core);
     // Discovery is async (walks all items + reads relations). The WS
     // callback is null-safe until init() finishes; once it does, the

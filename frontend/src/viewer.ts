@@ -68,16 +68,35 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   // applies background colour, lights, etc.
   world.scene.setup();
 
-  // The SimpleScene defaults light the room brightly enough to read a
-  // grey BIM-IDE shell with no geometry; once real IFC materials show
-  // up they wash out to near-white. Halving both light sources brings
-  // IfcSurfaceStyle colours back to truthful values without sending
-  // the scene pitch-black.
+  // Soft shadows + tuned lighting for depth without washing materials
+  // out. Default SimpleScene lighting is calibrated for an empty grey
+  // shell; once real IFC materials show up the ambient floor dominates
+  // and everything reads as near-white. Bringing ambient down hard,
+  // keeping a moderate directional for shape, and rendering soft
+  // shadows gives the model presence while leaving the status colours
+  // (green / amber / grey) dominant.
+  world.renderer.three.shadowMap.enabled = true;
+  world.renderer.three.shadowMap.type = THREE.PCFSoftShadowMap;
+
   for (const light of world.scene.directionalLights.values()) {
-    light.intensity *= 0.5;
+    light.intensity *= 0.7;
+    light.castShadow = true;
+    light.shadow.mapSize.set(2048, 2048);
+    // Frustum sized for an apartment-scale model. If you load a larger
+    // building, widen these or recompute from the model bounding box.
+    const cam = light.shadow.camera as THREE.OrthographicCamera;
+    cam.near = 0.1;
+    cam.far = 40;
+    cam.left = -12;
+    cam.right = 12;
+    cam.top = 12;
+    cam.bottom = -12;
+    cam.updateProjectionMatrix();
+    light.shadow.bias = -0.0005;  // reduce shadow acne
+    light.shadow.radius = 4;       // soft penumbra
   }
   for (const light of world.scene.ambientLights.values()) {
-    light.intensity *= 0.5;
+    light.intensity *= 0.35;
   }
 
   // Grid helps the user orient themselves while we have a sparse model.
@@ -193,6 +212,18 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
     console.warn("Failed to hide IfcSpace items:", err);
   }
 
+  // Walk the loaded model and enable shadow cast/receive on every mesh
+  // so the directional light's shadow map actually affects them. The
+  // fragments LOD streams in tiles on camera move; meshes that arrive
+  // later won't get the flags, but at apartment scale the whole model
+  // is in frustum from the fitToBox call below.
+  model.object.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+
   // Read the true model extent from the fragments core (the THREE
   // Object3D tree is empty until tiles stream in, so setFromObject
   // would give (0,0,0) here and the camera fit would zoom to nothing).
@@ -216,10 +247,25 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
     console.warn("Could not read merged bounding box:", err);
   }
 
-  // Fit the camera. fitToBox handles a Box3 directly; this also gives
-  // the streaming system a sensible frustum so it actually pulls tiles
-  // into view.
+  // Fit the camera. Start with a high-angle aerial orientation so the
+  // user sees the floor plan on load; they can orbit from there. We
+  // first call setLookAt to define the view direction (top-down with a
+  // small Z offset for depth), then fitToBox to frame the model -- it
+  // preserves the current direction and only moves along the view
+  // axis to scale.
   if (box && !box.isEmpty()) {
+    const centre = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(centre);
+    box.getSize(size);
+    const span = Math.max(size.x, size.z);
+    // Eye well above the centre, nudged slightly forward in Z so the
+    // model reads with a hint of perspective rather than dead flat.
+    await handles.world.camera.controls.setLookAt(
+      centre.x, centre.y + span * 1.5, centre.z + span * 0.15,
+      centre.x, centre.y, centre.z,
+      true,
+    );
     await handles.world.camera.controls.fitToBox(box, true);
   } else {
     await handles.world.camera.controls.fitToSphere(model.object, true);
