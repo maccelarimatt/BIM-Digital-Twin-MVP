@@ -15,14 +15,20 @@
 # -----------------------------------------------------------------
 # Stage 1: build the frontend bundle
 # -----------------------------------------------------------------
-FROM node:20-alpine AS frontend-build
+# Node 22 -- camera-controls 3.1+ requires >=22, and the lockfile was
+# generated on Windows so some Linux-specific transitive deps may be
+# missing. Using `npm install` (not `npm ci`) lets npm fill those in
+# rather than failing the build. Less strict reproducibility, but for
+# an MVP demo build that runs once per push that's an acceptable
+# trade.
+FROM node:22-alpine AS frontend-build
 
 WORKDIR /build
 
 # Install npm deps first so layer caching skips reinstall when only
 # source files change.
 COPY frontend/package.json frontend/package-lock.json* ./frontend/
-RUN cd frontend && npm ci
+RUN cd frontend && npm install --no-audit --no-fund
 
 # The prebuild step (sync-assets.mjs) reads from ../model/, so copy
 # the model/ tree as well.
