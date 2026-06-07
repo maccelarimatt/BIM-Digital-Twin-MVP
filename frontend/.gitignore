@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# Derived artefacts copied here by scripts/sync-assets.mjs at prebuild.
+# Canonical sources: ../model/apartment.ifc, node_modules/web-ifc/*.wasm.
+public/apartment.ifc
+public/web-ifc.wasm
+public/web-ifc-mt.wasm
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -1,0 +1,36 @@
+# Build context excludes -- keep the Docker build small and fast.
+# Anything not listed here is uploaded to the daemon for every build.
+
+# Source-control + editor noise
+.git
+.gitignore
+.vscode
+.idea
+*.swp
+.DS_Store
+
+# Python caches + virtual envs (the runtime stage installs fresh)
+**/__pycache__
+*.py[cod]
+*$py.class
+.venv
+venv
+
+# Node artefacts (the build stage installs fresh; dist is rebuilt)
+**/node_modules
+frontend/dist
+frontend/public/apartment.ifc
+frontend/public/web-ifc.wasm
+frontend/public/web-ifc-mt.wasm
+
+# Things that have nothing to do with the deployed app
+bridge/
+simulation/
+docs/
+logs/
+pysim/static
+README.md
+CLAUDE.md
+Dockerfile
+.dockerignore
+render.yaml

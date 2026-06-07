@@ -20,9 +20,22 @@ import { applyArchitecturalStyling } from "./sceneMaterials";
 import { bootViewer, loadIfc, pickWorldPoint } from "./viewer";
 import { SimClient } from "./websocket";
 
+// WebSocket URL resolution:
+//   1. Explicit VITE_WS_URL env var always wins.
+//   2. In production (the built bundle, served by pysim on the same
+//      host), use the same host + /ws path. wss:// when the page is
+//      loaded over https://.
+//   3. In dev (Vite on :5173, pysim on :8000), default to
+//      ws://localhost:8000/ws.
+function defaultWsUrl(): string {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  if (import.meta.env.PROD) {
+    return `${proto}://${location.host}/ws`;
+  }
+  return `${proto}://${location.hostname || "localhost"}:8000/ws`;
+}
 const WS_URL =
-  (import.meta.env.VITE_WS_URL as string | undefined) ??
-  `ws://${location.hostname || "localhost"}:8765`;
+  (import.meta.env.VITE_WS_URL as string | undefined) ?? defaultWsUrl();
 
 async function main() {
   const viewerEl = document.getElementById("viewer");

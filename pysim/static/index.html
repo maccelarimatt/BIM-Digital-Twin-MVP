@@ -92,7 +92,9 @@
 <script>
 "use strict";
 
-const WS_URL = `ws://${location.hostname || "localhost"}:8765`;
+// Single-port server: WS lives on /ws on the same host that served us.
+const WS_PROTO = location.protocol === "https:" ? "wss" : "ws";
+const WS_URL = `${WS_PROTO}://${location.host || "localhost:8000"}/ws`;
 
 const LOADS = [
   "load_oven", "load_geyser", "load_washing_machine", "load_fridge",

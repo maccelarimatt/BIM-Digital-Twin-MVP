@@ -1,30 +1,27 @@
 """
-WebSocket server + static-file HTTP server + tick loop for the
-behavioural apartment simulator.
+Unified HTTP + WebSocket server for the apartment digital twin.
 
-Run:
-
-    python pysim/server.py
-
-Then open http://localhost:8000/ in a browser. The page loads from the
-HTTP server in this process, and its JS connects back to the WebSocket
-on ws://localhost:8765 -- both bound to localhost, no auth.
-
-Layered like this:
+Runs on a single port. HTTP serves the static frontend; WebSocket
+handshakes on path `/ws` upgrade to the live state stream.
 
     [Browser]
-        |  HTTP (static)           ws://localhost:8765  (state + commands)
-        v                          ^                |
-    http.server in thread          |                v
-    serves pysim/static/           websockets handler + tick loop
-                                        |
-                                        v
-                                  ApartmentModel (model.py)
+        |  GET /                         -> index.html etc.
+        |  GET /apartment.ifc, /*.wasm   -> assets
+        |  WS  /ws                       -> JSON state stream + commands
+        v
+    [pysim/server.py]
+        |
+        v
+    ApartmentModel (model.py)
 
-A tick fires every 1/tick_hz real seconds; the model advances by
-real_dt * time_scale simulated seconds and the resulting state is
-broadcast to every connected client. Commands flow the other way and
-are applied to the model immediately.
+Defaults (dev): port 8000, binds localhost, serves `frontend/dist/` if
+it exists else `pysim/static/` (the original test GUI).
+
+Production (Fly.io): set PORT env var; the server binds 0.0.0.0 and
+expects `frontend/dist/` to be present.
+
+Single port is required for one-URL hosting (Fly.io, Render, etc.) and
+makes the proxy story behind Cloudflare / nginx / etc. trivial.
 """
 
 from __future__ import annotations
@@ -34,53 +31,129 @@ import asyncio
 import functools
 import json
 import logging
+import mimetypes
+import os
 import signal
 import sys
-import threading
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http import HTTPStatus
 from pathlib import Path
 
 import websockets
+from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 
 from model import ApartmentModel
 
 
 logger = logging.getLogger("pysim")
 
-# Defaults; CLI flags can override.
-DEFAULT_WS_HOST = "localhost"
-DEFAULT_WS_PORT = 8765
-DEFAULT_HTTP_HOST = "localhost"
-DEFAULT_HTTP_PORT = 8000
+# ---------------------------------------------------------------------------
+# Defaults
+# ---------------------------------------------------------------------------
+
+DEFAULT_PORT = 8000
 DEFAULT_TICK_HZ = 10.0
+WS_PATH = "/ws"
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Static-file search order. First existing dir wins. The repo root is
+# the parent of pysim/. `frontend/dist/` is what `npm run build`
+# produces; `pysim/static/` is the legacy in-tree test GUI kept as a
+# fallback (handy if you fire up the server without building the
+# frontend).
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+STATIC_CANDIDATES = (
+    _REPO_ROOT / "frontend" / "dist",
+    _REPO_ROOT / "pysim" / "static",
+)
+
+# Common MIME types Python's mimetypes module gets wrong or doesn't know.
+_MIME_OVERRIDES = {
+    ".wasm": "application/wasm",
+    ".mjs":  "text/javascript",
+    ".ifc":  "application/octet-stream",
+}
 
 
 # ---------------------------------------------------------------------------
-# Static HTTP server (stdlib, runs in a daemon thread)
+# Static file response
 # ---------------------------------------------------------------------------
 
-def _quiet_log(self, fmt, *args):
-    """Suppress the per-request HTTP log line -- it spams stdout at the
-    page-load rate and obscures the tick loop's output."""
-    return
+def _resolve_static(static_dir: Path, path: str) -> Path | None:
+    """Map a URL path to a file inside `static_dir`. Returns None if the
+    path escapes the directory (path-traversal protection) or the file
+    does not exist."""
+    rel = path.lstrip("/")
+    if rel == "" or rel.endswith("/"):
+        rel += "index.html"
+    candidate = (static_dir / rel).resolve()
+    try:
+        candidate.relative_to(static_dir.resolve())
+    except ValueError:
+        return None
+    if candidate.is_file():
+        return candidate
+    return None
 
 
-def start_static_server(host: str, port: int) -> None:
-    """Spin up a ThreadingHTTPServer in a daemon thread that serves
-    `pysim/static/`. Daemon means it dies with the process; no need for
-    explicit shutdown coordination."""
-    if not STATIC_DIR.is_dir():
-        logger.error("Static dir %s missing -- GUI will 404", STATIC_DIR)
-    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(STATIC_DIR))
-    handler.log_message = _quiet_log  # type: ignore[assignment]
-    httpd = ThreadingHTTPServer((host, port), handler)
-    thread = threading.Thread(
-        target=httpd.serve_forever, name="static-http", daemon=True
+def _http_response(status: HTTPStatus, body: bytes,
+                   content_type: str = "text/plain") -> Response:
+    headers = Headers([
+        ("Content-Type", content_type),
+        ("Content-Length", str(len(body))),
+        # Demo deployment: never cache so an IFC re-export shows up
+        # immediately. Trade-off: every reload re-fetches the bundle.
+        ("Cache-Control", "no-store"),
+    ])
+    return Response(
+        status_code=status.value,
+        reason_phrase=status.phrase,
+        headers=headers,
+        body=body,
     )
-    thread.start()
-    logger.info("Static GUI served at http://%s:%d/", host, port)
+
+
+def _serve_file(file_path: Path) -> Response:
+    body = file_path.read_bytes()
+    suffix = file_path.suffix.lower()
+    mime = _MIME_OVERRIDES.get(suffix)
+    if mime is None:
+        mime, _ = mimetypes.guess_type(str(file_path))
+    return _http_response(HTTPStatus.OK, body, mime or "application/octet-stream")
+
+
+def make_process_request(static_dir: Path):
+    """Build the `process_request` callback that `websockets.serve`
+    invokes for every incoming request. Returning None lets the
+    WebSocket upgrade proceed (only on `/ws`); returning a Response
+    short-circuits the connection with an HTTP reply."""
+
+    async def process_request(connection, request):
+        # Strip query string before path matching.
+        path = request.path.split("?", 1)[0]
+
+        # WebSocket handshake passes through on the dedicated path.
+        if path == WS_PATH:
+            return None
+
+        # Tiny health endpoint for Fly.io / uptime checks.
+        if path == "/health":
+            return _http_response(HTTPStatus.OK, b"ok\n")
+
+        # All other paths are static-file lookups.
+        file_path = _resolve_static(static_dir, path)
+        if file_path is None:
+            # SPA fallback: if the path looks like a route (no extension)
+            # and we have an index.html, return that. Lets the user
+            # refresh on a deep link without 404ing.
+            index = _resolve_static(static_dir, "/index.html")
+            if "." not in path.rsplit("/", 1)[-1] and index is not None:
+                return _serve_file(index)
+            return _http_response(HTTPStatus.NOT_FOUND, b"404 not found\n")
+
+        return _serve_file(file_path)
+
+    return process_request
 
 
 # ---------------------------------------------------------------------------
@@ -176,14 +249,8 @@ async def tick_loop(model: ApartmentModel, clients: set, tick_hz: float) -> None
         if clients:
             envelope = {"type": "state", **state}
             payload = json.dumps(envelope, separators=(",", ":"))
-            # websockets.broadcast is fire-and-forget: no backpressure,
-            # no per-client awaits. Fine for ~10 Hz state and a handful
-            # of clients on localhost.
             websockets.broadcast(clients, payload)
 
-        # Drift-free pacing: schedule the next tick on a fixed grid and
-        # sleep for the remainder. If something blocked us past the
-        # deadline, log it and re-baseline.
         next_t += interval
         slack = next_t - asyncio.get_running_loop().time()
         if slack > 0:
@@ -199,12 +266,32 @@ async def tick_loop(model: ApartmentModel, clients: set, tick_hz: float) -> None
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Apartment behavioural simulator")
-    p.add_argument("--ws-host", default=DEFAULT_WS_HOST)
-    p.add_argument("--ws-port", type=int, default=DEFAULT_WS_PORT)
-    p.add_argument("--http-host", default=DEFAULT_HTTP_HOST)
-    p.add_argument("--http-port", type=int, default=DEFAULT_HTTP_PORT)
+    # PORT env var (Fly.io / Render convention) takes precedence over
+    # the default; --port overrides both.
+    env_port = os.environ.get("PORT")
+    default_port = int(env_port) if env_port else DEFAULT_PORT
+    # When PORT is set we assume containerised deployment and bind all
+    # interfaces; otherwise localhost only.
+    default_host = "0.0.0.0" if env_port else "localhost"
+
+    p.add_argument("--host", default=default_host)
+    p.add_argument("--port", type=int, default=default_port)
     p.add_argument("--tick-hz", type=float, default=DEFAULT_TICK_HZ)
+    p.add_argument("--static-dir", default=None,
+                   help="Override the static-file directory. Defaults to "
+                        "frontend/dist/ if present, else pysim/static/.")
     return p.parse_args(argv)
+
+
+def resolve_static_dir(override: str | None) -> Path:
+    if override:
+        return Path(override).resolve()
+    for candidate in STATIC_CANDIDATES:
+        if candidate.is_dir():
+            return candidate
+    # Fall back to the first candidate even if it doesn't exist; the
+    # 404 handler will report on a per-request basis.
+    return STATIC_CANDIDATES[0]
 
 
 def configure_logging() -> None:
@@ -220,13 +307,26 @@ async def amain(args: argparse.Namespace) -> int:
     model = ApartmentModel()
     clients: set = set()
 
-    start_static_server(args.http_host, args.http_port)
+    static_dir = resolve_static_dir(args.static_dir)
+    if not static_dir.is_dir():
+        logger.warning(
+            "Static dir %s missing -- HTTP requests will 404 until you "
+            "build the frontend (`cd frontend && npm run build`).",
+            static_dir,
+        )
 
-    bound = functools.partial(handler, model=model, clients=clients)
-    server = await websockets.serve(bound, args.ws_host, args.ws_port)
-    logger.info("WebSocket accepting at ws://%s:%d/", args.ws_host, args.ws_port)
-    logger.info("Open http://%s:%d/ to use the test GUI.",
-                args.http_host, args.http_port)
+    process_request = make_process_request(static_dir)
+    bound_handler = functools.partial(handler, model=model, clients=clients)
+
+    server = await serve(
+        bound_handler,
+        host=args.host,
+        port=args.port,
+        process_request=process_request,
+    )
+    logger.info("Server listening on http://%s:%d/ (WS on %s)",
+                args.host, args.port, WS_PATH)
+    logger.info("Serving static from %s", static_dir)
 
     # Trip the shutdown event from SIGINT/SIGTERM on the event loop.
     stop = asyncio.Event()
@@ -236,8 +336,6 @@ async def amain(args: argparse.Namespace) -> int:
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:
             # Windows: add_signal_handler is unsupported for SIGTERM.
-            # SIGINT still raises KeyboardInterrupt, which asyncio.run
-            # will surface.
             pass
 
     tick_task = asyncio.create_task(tick_loop(model, clients, args.tick_hz))
