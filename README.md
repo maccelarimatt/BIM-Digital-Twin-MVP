@@ -1,43 +1,96 @@
-# Apartment Digital Twin MVP
+# Apartment Digital Twin
 
-A standalone, offline proof-of-concept digital twin of a residential apartment, built as a learning vehicle and architectural validation for a larger Bidvest Facilities Management deliverable.
+A web-hosted digital twin of a residential apartment, built as a
+learning vehicle and architectural validation for a larger Bidvest
+Facilities Management deliverable.
 
-## Scope
+The current build is a working end-to-end demo:
 
-This MVP demonstrates the core data flow of a building digital twin end-to-end on a single-floor residential model:
+- An apartment BIM model authored in Blender + Bonsai (IFC-native),
+  with electrical assets tagged via a custom `Pset_BidvestDigitalTwin`
+  property set.
+- A Python behavioural simulator (`pysim/`) that replicates the
+  apartment's average-power electrical behaviour in real time —
+  loadshedding, UPS drain and recharge, per-circuit source state.
+- A browser-based 3D viewer (`frontend/`) built on That Open
+  Components (Three.js + web-ifc). It loads the IFC, reads the
+  digital-twin Pset off each electrical asset, and recolours real
+  meshes live from the simulator's WebSocket stream — green on grid,
+  amber on UPS, grey when off.
 
-- A BIM model of the apartment authored in Bonsai (IFC-native)
-- A pre-recorded electrical simulation (loadshedding event with UPS response) generated in MATLAB Simulink
-- A browser-based 3D viewer that loads the IFC model and plays back the simulation against it
+The demo is hosted on Render — see [DEPLOY.md](DEPLOY.md).
 
-Real-time sensor data, MQTT integration, and multi-site deployment are explicitly out of scope for this MVP. The architecture is designed so those can be added later without rework — see `docs/ARCHITECTURE.md`.
+## Architecture
 
-## Stack
+```
+[ Browser ]
+    |  loads apartment.ifc, connects to /ws
+    v
+[ frontend/src ]  ──── live state from ────►  [ pysim/server.py ]
+    |                                              |
+    |                                              v
+    └── recolours meshes ←── source derived ── ApartmentModel (pysim/model.py)
+```
 
-| Layer          | Tool                                  | Purpose                                  |
-|----------------|---------------------------------------|------------------------------------------|
-| BIM model      | Blender + Bonsai                      | IFC authoring with electrical metadata   |
-| Simulation     | MATLAB Simulink + Simscape Electrical | Dynamic electrical behaviour             |
-| Viewer         | That Open Components (on Three.js)    | Web-based IFC viewer with BIM awareness  |
-| Build tooling  | Vite + TypeScript                     | Frontend bundler and type safety         |
+A single Python process serves both the built frontend bundle and the
+WebSocket on one port. State ticks at 10 Hz; each tick publishes
+per-circuit power and source state (grid / ups / off) plus UPS SOC to
+every connected browser.
 
 ## Repository layout
 
 ```
-apartment-twin-mvp/
-├── docs/              Architecture, setup, and design decisions
-├── model/             Bonsai .blend source and exported IFC/glTF
-├── simulation/        Simulink models and exported time-series data
-└── frontend/          Web viewer application
+.
+├── frontend/        Vite + TypeScript + That Open Components viewer
+├── pysim/           Python behavioural simulator (WebSocket + tick loop)
+├── model/           Bonsai source and the apartment IFC
+├── iot/             Phase-next groundwork: MQTT + sensor pipeline (skeleton)
+├── Dockerfile       Two-stage build (Node bundles frontend; Python serves)
+├── render.yaml      Render Blueprint for the hosted deployment
+└── DEPLOY.md        Hosting walk-through
 ```
 
-## Getting started
+## Data contract
 
-See `docs/SETUP.md` for full Windows setup instructions.
+The single source of truth for asset identity is
+`frontend/src/data/sample-assets.json`. Every electrical mesh in the
+IFC carries the same `id` in its `Pset_BidvestDigitalTwin`, and the
+simulator publishes state keyed by circuit IDs from the same register.
+
+This three-way join (IFC ↔ register ↔ simulator) is what makes the
+live mesh recolouring work. The TypeScript type definitions live in
+`frontend/src/types/assets.ts`; the Pset conventions on the IFC side
+are documented in [model/README.md](model/README.md).
+
+The same `id` is the join key for the upcoming IoT pipeline (`iot/`).
+
+## Local development
+
+Two terminals:
+
+```powershell
+# 1. backend: Python simulator (serves WS on /ws on port 8000)
+python pysim/server.py
+
+# 2. frontend: Vite dev server with HMR (5173)
+cd frontend
+npm install
+npm run dev
+```
+
+Open the printed Vite URL (typically <http://localhost:5173/>). The
+frontend's WebSocket client connects to `ws://localhost:8000/ws` in
+dev and the page's own host (`wss://`) in production.
+
+For deployment, see [DEPLOY.md](DEPLOY.md).
 
 ## Status
 
-Early scaffolding. Asset schema and time-series format are defined; viewer and simulation pipelines are not yet implemented.
+The hosted demo is the current deliverable. The next phase scaffolds
+the IoT pipeline under `iot/` — Mosquitto broker, MQTT normaliser,
+telemetry logger, and ESP32 thermal-sensor firmware placeholder —
+keyed by the same asset register so it slots in alongside the
+simulator without replacing it.
 
 ## Licence
 
