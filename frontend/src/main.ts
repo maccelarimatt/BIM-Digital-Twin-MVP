@@ -1,111 +1,112 @@
 /**
- * Entry point. Boots the 3D viewer, loads the IFC, mounts the side
- * panel, opens the WebSocket to pysim, and wires state -> markers +
- * mesh highlighter + panel on every received frame.
+ * Entry point.
  *
- * URL flags:
- *   ?no-markers   suppress the marker overlay (mesh highlighting only)
- *   ?pick         click the viewer to log world coordinates (helper
- *                 for filling in markers.json)
+ * Responsibilities:
+ *   1. Initialise the theme (light/dark) before first paint so the
+ *      viewer WebGL clear-colour matches the CSS shell.
+ *   2. Mount the persistent top nav.
+ *   3. Open the shared WebSocket to pysim and fan its state out to
+ *      pages via `twin:state` / `twin:conn` custom events on window.
+ *   4. Wire the hash router: lazily mount each page's DOM into
+ *      #page-<route> on first visit; on subsequent visits, just
+ *      toggle which page-root is visible. This keeps the (expensive)
+ *      Three.js scene alive when you tab away from the twin.
  */
 
 import "./style.css";
 
-import * as OBC from "@thatopen/components";
+import { mountNav } from "./nav";
+import { mountAssetsPage } from "./pages/assets";
+import { mountOverviewPage, repaintOverviewCharts } from "./pages/overview";
+import { mountTwinPage } from "./pages/twin";
+import { onRouteChange, type Route } from "./router";
+import { initTheme } from "./theme";
+import { SimClient, type ConnState, type SimState } from "./websocket";
 
-import { MeshHighlighter } from "./highlighter";
-import { MarkerLayer } from "./markers";
-import { Panel } from "./panel";
-import { applyArchitecturalStyling } from "./sceneMaterials";
-import { bootViewer, loadIfc, pickWorldPoint } from "./viewer";
-import { SimClient } from "./websocket";
+const WS_URL =
+  (import.meta.env.VITE_WS_URL as string | undefined) ??
+  defaultWsUrl();
 
-// WebSocket URL resolution:
-//   1. Explicit VITE_WS_URL env var always wins.
-//   2. In production (the built bundle, served by pysim on the same
-//      host), use the same host + /ws path. wss:// when the page is
-//      loaded over https://.
-//   3. In dev (Vite on :5173, pysim on :8000), default to
-//      ws://localhost:8000/ws.
 function defaultWsUrl(): string {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  if (import.meta.env.PROD) {
-    return `${proto}://${location.host}/ws`;
-  }
+  if (import.meta.env.PROD) return `${proto}://${location.host}/ws`;
   return `${proto}://${location.hostname || "localhost"}:8000/ws`;
 }
-const WS_URL =
-  (import.meta.env.VITE_WS_URL as string | undefined) ?? defaultWsUrl();
 
-async function main() {
-  const viewerEl = document.getElementById("viewer");
-  if (!viewerEl) throw new Error("#viewer not found");
+// ---------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------
 
-  const flags = new URLSearchParams(location.search);
-  const markersEnabled = !flags.has("no-markers");
+initTheme();
 
-  const handles = await bootViewer(viewerEl);
-  const markers = markersEnabled ? new MarkerLayer(handles) : null;
+const app = document.getElementById("app");
+if (!app) throw new Error("#app not found");
 
-  // Highlighter is created after the IFC loads (it needs the model).
-  let highlighter: MeshHighlighter | null = null;
+// Persistent nav (top).
+const navEl = document.createElement("header");
+navEl.id = "nav";
+app.appendChild(navEl);
+mountNav(navEl);
 
-  const client = new SimClient(WS_URL, {
-    onState: (state) => {
-      markers?.update(state);
-      highlighter?.update(state);
-      panel.update(state);
-    },
-    onConn: (s) => panel.setConn(s),
-  });
-  const panel = new Panel(client, markers);
-  client.connect();
+// Page container -- one root per route, kept in the DOM after first
+// mount so revisiting doesn't rebuild the WebGL scene.
+const pages = document.createElement("main");
+pages.id = "pages";
+app.appendChild(pages);
 
-  // Load the IFC and, on success, spin up the mesh highlighter.
-  const loaded = await loadIfc(handles);
-  if (loaded) {
-    const fragments = handles.components.get(OBC.FragmentsManager);
-    // Apply per-IFC-class architectural colouring once, BEFORE wiring
-    // the live highlighter -- the highlighter overrides on its tagged
-    // assets every tick, so order matters.
-    await applyArchitecturalStyling(loaded.model, fragments.core);
+const pageRoots: Record<Route, HTMLElement> = {
+  overview: makePageRoot("overview"),
+  assets:   makePageRoot("assets"),
+  twin:     makePageRoot("twin"),
+};
+for (const el of Object.values(pageRoots)) pages.appendChild(el);
 
-    highlighter = new MeshHighlighter(loaded.model, fragments.core);
-    // Discovery is async (walks all items + reads relations). The WS
-    // callback is null-safe until init() finishes; once it does, the
-    // next tick paints everything. Once discovery is done, also move
-    // the marker labels onto their real IFC centroids so they hover
-    // over the right fixtures.
-    highlighter.init()
-      .then(async () => {
-        if (markers && highlighter) {
-          const positions = await highlighter.getMarkerPositions();
-          markers.reposition(positions);
-        }
-      })
-      .catch((err) => {
-        console.warn("MeshHighlighter.init failed", err);
-      });
-  }
-
-  // ?pick affordance: click in the viewer logs a world-space coordinate
-  // to the console. Helps the user populate src/config/markers.json
-  // against their actual model.
-  if (loaded && flags.has("pick")) {
-    console.info("Pick mode ON. Click in the viewer to log coordinates.");
-    viewerEl.addEventListener("click", (ev) => {
-      const p = pickWorldPoint(handles, ev, loaded.object);
-      if (p) {
-        console.info(
-          `pick: { "x": ${p.x.toFixed(2)}, "y": ${p.y.toFixed(2)}, "z": ${p.z.toFixed(2)} }`,
-        );
-      } else {
-        console.info("pick: no hit");
-      }
-    });
-  }
+function makePageRoot(route: Route): HTMLElement {
+  const el = document.createElement("section");
+  el.className = "page";
+  el.id = `page-${route}`;
+  el.hidden = true;
+  return el;
 }
 
-main().catch((err) => {
-  console.error("Boot failed", err);
+// Shared WebSocket client. Its callbacks fire custom events so every
+// page can listen independently -- no direct wiring from main.ts.
+const client = new SimClient(WS_URL, {
+  onState: (state: SimState) =>
+    window.dispatchEvent(new CustomEvent("twin:state", { detail: state })),
+  onConn: (state: ConnState) =>
+    window.dispatchEvent(new CustomEvent("twin:conn", { detail: state })),
+});
+client.connect();
+
+// Repaint chart colours on theme change.
+window.addEventListener("twin:theme", () => repaintOverviewCharts());
+
+// ---------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------
+
+const mountedRoutes: Set<Route> = new Set();
+
+onRouteChange(async (route) => {
+  // Hide all pages except the target.
+  for (const [name, el] of Object.entries(pageRoots)) {
+    el.hidden = name !== route;
+  }
+  const root = pageRoots[route];
+  if (mountedRoutes.has(route)) return;
+  mountedRoutes.add(route);
+
+  try {
+    if (route === "overview") {
+      mountOverviewPage(root);
+    } else if (route === "assets") {
+      mountAssetsPage(root);
+    } else if (route === "twin") {
+      await mountTwinPage(root, client);
+    }
+  } catch (err) {
+    console.error(`Failed to mount ${route} page`, err);
+    mountedRoutes.delete(route);   // allow retry on next visit
+  }
 });
