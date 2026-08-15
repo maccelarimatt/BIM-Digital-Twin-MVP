@@ -1,9 +1,9 @@
 /**
  * Electronics-lab workstation catalogue.
  *
- * The lab has 90 identical benches arranged in six rows of 15
- * (rows A - F). Each carries a typical test kit: oscilloscope,
- * power supply, function generator, DMM, and a bench PC.
+ * The lab has 15 workbenches with six workstations per table. Each
+ * workstation carries a typical test kit: oscilloscope, power supply,
+ * function generator, DMM, and a bench PC.
  *
  * All values here are DUMMY. The active/idle split and the
  * per-station power draw are generated deterministically from a
@@ -11,7 +11,7 @@
  * no jitter across refreshes.
  *
  * When live IoT telemetry lands (see iot/README.md), the shape of
- * each row is what a normaliser message would map onto; the id
+ * each record is what a normaliser message would map onto; the id
  * matches what the ESP32-node topic_map would carry.
  */
 
@@ -20,7 +20,7 @@ export interface Workstation {
   id: string;
   /** Human-readable label used in the dashboard + assets table. */
   label: string;
-  /** Row letter (A - F). */
+  /** Position letter (A - F) on the parent table. */
   row: string;
   /** Whether the bench is currently in use. Drives colour + KPIs. */
   active: boolean;
@@ -32,7 +32,22 @@ export interface Workstation {
 
 export const STATION_COUNT = 90;
 export const ROWS = ["A", "B", "C", "D", "E", "F"] as const;
-const STATIONS_PER_ROW = STATION_COUNT / ROWS.length;   // 15
+export const WORKSTATIONS_PER_TABLE = 6;
+export const TABLE_COUNT = STATION_COUNT / WORKSTATIONS_PER_TABLE;
+
+export type WorkstationPowerStatus = "idle" | "on" | "issue";
+
+/** Temporary demo thresholds until real device state/fault telemetry exists. */
+export const POWER_STATUS_THRESHOLDS = Object.freeze({
+  idleBelowW: 50,
+  issueAboveW: 300,
+});
+
+export function workstationPowerStatus(powerW: number): WorkstationPowerStatus {
+  if (powerW < POWER_STATUS_THRESHOLDS.idleBelowW) return "idle";
+  if (powerW > POWER_STATUS_THRESHOLDS.issueAboveW) return "issue";
+  return "on";
+}
 
 /** Deterministic PRNG so the dashboard doesn't jitter on reload. */
 function seededRand(i: number, salt = 0): number {
@@ -50,8 +65,10 @@ function buildWorkstations(): Workstation[] {
     const power = active
       ? Math.round(120 + seededRand(i, 2) * 220)
       : Math.round(15 + seededRand(i, 3) * 25);
-    const rowIndex = Math.floor((i - 1) / STATIONS_PER_ROW);
-    const row = ROWS[Math.min(rowIndex, ROWS.length - 1)];
+    // Records are table-major: every consecutive group of six maps to
+    // the six physical positions on one table. Cycling A-F keeps the
+    // dashboard's row/position field evenly distributed (15 each).
+    const row = ROWS[(i - 1) % ROWS.length];
     out.push({
       id: `workstation_${String(i).padStart(2, "0")}`,
       label: `Station ${String(i).padStart(2, "0")}`,

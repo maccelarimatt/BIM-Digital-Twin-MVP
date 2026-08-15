@@ -24,7 +24,7 @@
 
 import * as THREE from "three";
 import * as OBC from "@thatopen/components";
-import type * as FRAGS from "@thatopen/fragments";
+import * as FRAGS from "@thatopen/fragments";
 import {
   CSS2DRenderer,
   CSS2DObject,
@@ -71,18 +71,16 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   // applies background colour, lights, etc.
   world.scene.setup();
 
-  // Lighting: directional key light that casts, ambient fill. The
-  // previous flat/diagrammatic read left the bench instruments as
-  // featureless grey blocks -- the directional now carries shape and
-  // the shadow map supplies the contact cues that make geometry read
-  // as solid. Colours are unchanged; only intensities and shadowing.
+  // Neutral industrial interior lighting. The real lab has warm ceiling
+  // panels, but most surfaces are grey/white; a warm key plus a cooler
+  // ambient fill keeps the timber readable without tinting the entire
+  // room yellow.
   world.renderer.three.shadowMap.enabled = true;
   world.renderer.three.shadowMap.type = THREE.PCFSoftShadowMap;
 
   for (const light of world.scene.directionalLights.values()) {
-    // Intensity left at the SimpleScene default (1.5); the previous
-    // x0.85 attenuation is gone.
-    light.color.setHex(0xfff4e0);
+    light.color.setHex(0xfff3dc);
+    light.intensity = 1.15;
     light.castShadow = true;
     // three.js defaults the shadow map to 512px, which is ~6 cm per
     // texel across a 30 m hall -- far too coarse for bench kit.
@@ -91,13 +89,10 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
     light.shadow.normalBias = 0.02;
   }
   for (const light of world.scene.ambientLights.values()) {
-    // Intensity left at the SimpleScene default (1.0); the previous
-    // x0.65 attenuation is gone.
-    light.color.setHex(0xf2ede0);
+    light.color.setHex(0xe8edf0);
+    light.intensity = 0.85;
   }
-  // Hemisphere light for indoor-lab warmth. Dropped from 0.45 to 0.15
-  // so it tints the fill without flooding the shadowed faces.
-  const hemi = new THREE.HemisphereLight(0xffefd8, 0x3b2f24, 0.15);
+  const hemi = new THREE.HemisphereLight(0xfff5e6, 0x3d4344, 0.3);
   world.scene.three.add(hemi);
 
   // No grid plane. Add a Grids component here if orientation is
@@ -158,6 +153,14 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   const fragments = handles.components.get(OBC.FragmentsManager);
   fragments.init(await OBC.FragmentsManager.getWorker());
 
+  // Fragments defaults to graphicsQuality=0 and may replace or completely
+  // cull small representations. That is useful for city-scale models, but
+  // this lab is made up of many small parts: bench legs, instrument knobs,
+  // sockets and buttons. Keep the import at the engine's highest quality.
+  // The value is copied onto the model when IfcLoader.load() runs, so it
+  // must be configured before the load below.
+  fragments.core.settings.graphicsQuality = 1;
+
   const ifcLoader = handles.components.get(OBC.IfcLoader);
   // Use the WASM that ships in our node_modules instead of the CDN.
   // autoSetWasm pulled a version-mismatched WASM that crashed with
@@ -198,6 +201,14 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // renders nothing visible. See FragmentsModel.useCamera in
   // node_modules/@thatopen/fragments/dist/index.d.ts.
   model.useCamera(handles.world.camera.three);
+
+  // The complete lab is still a modest scene (roughly 700k instanced
+  // triangles), so preserve every authored representation instead of using
+  // the default distance-based wire/hidden LODs. In particular, the source
+  // IFC stores each device control as its own small tessellated part; the
+  // default LOD mode was dropping those parts even though they parsed
+  // successfully.
+  await model.setLodMode(FRAGS.LodMode.ALL_VISIBLE);
 
   // Hide IfcSpace volumes (the translucent room boxes) so they do not
   // obscure the geometry. The fragments engine still holds the data,
@@ -286,6 +297,7 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
       true,
     );
     await handles.world.camera.controls.fitToBox(box, true);
+    constrainCameraToModel(handles.world.camera, box);
   } else {
     await handles.world.camera.controls.fitToSphere(model.object, true);
   }
@@ -309,6 +321,43 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   handles.world.onAfterUpdate.add(() => applyShadowFlags(model.object));
 
   return { object: model.object, model };
+}
+
+/**
+ * Keep navigation centred on the lab without removing useful orbit controls.
+ *
+ * CameraControls treats its boundary as a limit for the orbit target, while
+ * min/maxDistance limit dollying. Together they prevent a large pan or wheel
+ * gesture from losing the building while still allowing close inspection of
+ * individual instruments.
+ */
+function constrainCameraToModel(camera: OBC.SimpleCamera, box: THREE.Box3): void {
+  const controls = camera.controls;
+  const size = box.getSize(new THREE.Vector3());
+  const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+  const horizontalPadding = Math.max(size.x, size.z) * 0.12;
+  const verticalPadding = Math.max(size.y, 1.5);
+  const boundary = box.clone();
+
+  boundary.min.add(new THREE.Vector3(
+    -horizontalPadding,
+    -verticalPadding,
+    -horizontalPadding,
+  ));
+  boundary.max.add(new THREE.Vector3(
+    horizontalPadding,
+    verticalPadding,
+    horizontalPadding,
+  ));
+
+  controls.setBoundary(boundary);
+  controls.boundaryFriction = 0;
+  controls.boundaryEnclosesCamera = false;
+  controls.infinityDolly = false;
+  controls.minDistance = Math.max(0.4, radius * 0.025);
+  // Allow a little more context than the fitted opening view, but prevent
+  // zooming out until the lab becomes a tiny speck or disappears entirely.
+  controls.maxDistance = Math.max(controls.distance * 1.35, radius * 2.5);
 }
 
 /** Meshes already given shadow flags, so the per-frame re-apply only

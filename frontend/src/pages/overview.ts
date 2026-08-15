@@ -287,7 +287,7 @@ function installPowerChart(root: HTMLElement): void {
   const chart = new Chart(canvas, {
     type: "bar",
     data: {
-      labels: top.map((w) => `${w.label} · Row ${w.row}`),
+      labels: top.map((w) => `${w.label} · Position ${w.row}`),
       datasets: [{
         label: "Current draw (W)",
         data: top.map((w) => w.power_w),

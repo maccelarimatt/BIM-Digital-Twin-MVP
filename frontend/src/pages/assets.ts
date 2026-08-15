@@ -26,7 +26,7 @@ type FilterKey = "all" | "active" | "idle";
 
 interface AssetsState {
   filter: FilterKey;
-  row: string;     // "all" or one of ROWS
+  row: string;     // "all" or one of the six table positions
   query: string;
 }
 
@@ -82,10 +82,10 @@ function render(root: HTMLElement): void {
               `).join("")}
             </div>
             <label class="control">
-              <span class="control-label">Row</span>
+              <span class="control-label">Position</span>
               <select id="row-filter">
-                <option value="all">All rows</option>
-                ${ROWS.map((r) => `<option value="${r}" ${STATE.row === r ? "selected" : ""}>Row ${r}</option>`).join("")}
+                <option value="all">All positions</option>
+                ${ROWS.map((r) => `<option value="${r}" ${STATE.row === r ? "selected" : ""}>Position ${r}</option>`).join("")}
               </select>
             </label>
             <input class="search-input" id="query" type="search" placeholder="Search id or label..." value="${escapeAttr(STATE.query)}">
@@ -99,7 +99,7 @@ function render(root: HTMLElement): void {
                 <th class="col-status">Status</th>
                 <th class="col-id">Identifier</th>
                 <th class="col-label">Label</th>
-                <th class="col-row">Row</th>
+                <th class="col-row">Position</th>
                 <th class="col-area">Area</th>
                 <th class="col-power">Current draw</th>
               </tr>
@@ -167,7 +167,7 @@ function wireControls(root: HTMLElement): void {
     });
   });
 
-  // Row filter
+  // Table-position filter
   const rowSelect = root.querySelector<HTMLSelectElement>("#row-filter")!;
   rowSelect.addEventListener("change", () => {
     STATE.row = rowSelect.value;

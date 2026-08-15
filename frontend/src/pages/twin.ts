@@ -1,12 +1,11 @@
 /**
  * Digital Twin page.
  *
- * Loads and displays the electronics-lab IFC in a 3D viewer. There
- * is no live-data overlay in this build -- the earlier apartment
- * simulator has been removed. The scene ships with per-IFC-class
- * architectural materials (see sceneMaterials.ts) and reads bounding
- * boxes for camera framing, but nothing on this page listens for
- * telemetry yet.
+ * Loads and displays the electronics-lab IFC in a 3D viewer. The scene
+ * ships with per-IFC-class architectural materials (see sceneMaterials.ts)
+ * and reads IFC bounding boxes both for camera framing and for positioning
+ * the table/workstation overlays. Overlay values are deterministic demo
+ * data until live telemetry is connected.
  *
  * Page is lazy-mounted the first time /twin is visited and left in
  * the DOM afterwards, so switching tabs doesn't rebuild the WebGL
@@ -15,6 +14,7 @@
 
 import * as OBC from "@thatopen/components";
 
+import { POWER_STATUS_THRESHOLDS } from "../data/workstations";
 import { applyArchitecturalStyling } from "../sceneMaterials";
 import { mountStationLayer } from "../stationLayer";
 import { bootViewer, loadIfc } from "../viewer";
@@ -40,11 +40,29 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
         <div class="info-row"><span class="info-key">Loaded via</span><span class="info-val">web-ifc &rarr; fragments</span></div>
         <div class="info-row"><span class="info-key">Workstations</span><span class="info-val">90 (dummy)</span></div>
       </section>
+      <section class="info-block station-legend" aria-label="Workstation power status legend">
+        <div class="station-legend-title">Power status</div>
+        <div class="station-legend-row">
+          <span class="station-legend-swatch status-idle"></span>
+          <span>Idle</span>
+          <span>&lt; ${POWER_STATUS_THRESHOLDS.idleBelowW} W</span>
+        </div>
+        <div class="station-legend-row">
+          <span class="station-legend-swatch status-on"></span>
+          <span>On</span>
+          <span>${POWER_STATUS_THRESHOLDS.idleBelowW}&ndash;${POWER_STATUS_THRESHOLDS.issueAboveW} W</span>
+        </div>
+        <div class="station-legend-row">
+          <span class="station-legend-swatch status-issue"></span>
+          <span>Issue</span>
+          <span>&gt; ${POWER_STATUS_THRESHOLDS.issueAboveW} W</span>
+        </div>
+      </section>
       <section class="info-block">
         <div class="info-note">
-          Live per-asset colouring and controls will return with the
-          IoT pipeline (see <code>iot/</code>). This page currently
-          shows the model with static architectural materials only.
+          Power status currently uses browser-generated demo values.
+          Device state and fault telemetry will replace these thresholds
+          when the IoT pipeline is live (see <code>iot/</code>).
         </div>
       </section>
     </aside>
@@ -58,10 +76,11 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   if (loaded) {
     const fragments = handles.components.get(OBC.FragmentsManager);
     await applyArchitecturalStyling(loaded.model, fragments.core);
-    // Populate the empty benches with fake test equipment + attach a
-    // live-style label to each station. Runs after the base IFC is
-    // styled so the equipment materials aren't blown away by
-    // applyArchitecturalStyling.
-    await mountStationLayer({ overlayGroup: handles.overlayGroup }, loaded.model);
+    // Attach table summaries and IFC-positioned workstation labels after
+    // the model geometry is styled.
+    await mountStationLayer(
+      { overlayGroup: handles.overlayGroup, fragments: fragments.core },
+      loaded.model,
+    );
   }
 }
