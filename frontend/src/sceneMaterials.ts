@@ -1,41 +1,49 @@
 /**
  * Per-IFC-class material colouring for the architectural shell.
  *
- * The fragments highlight API (`model.highlight`) only supports solid
- * colours -- no texture maps, no normal maps, no PBR. To get a richer
- * look than the raw IfcSurfaceStyle defaults we paint each major
- * architectural class with a distinct, muted colour. The live status
- * highlighter overwrites these on its own assets (load_fridge etc.)
- * every tick, so the green/amber/grey indicators always win.
- *
- * Categories that the live status colouring owns (IfcLightFixture,
- * IfcElectricAppliance, IfcOutlet, ...) are deliberately absent from
- * the palette so we don't fight the highlighter.
+ * The fragments colour API only supports solid colours -- no texture maps,
+ * normal maps, or PBR. To get a richer look than the raw IfcSurfaceStyle
+ * defaults we tint each major architectural class with a distinct, muted
+ * colour based on the real lab reference: charcoal rubber flooring,
+ * neutral walls/concrete, muted oak benches, and cool-grey instruments.
  */
 
 import * as THREE from "three";
-import * as FRAGS from "@thatopen/fragments";
+import type * as FRAGS from "@thatopen/fragments";
+
+import { filterItemIdsByName } from "./ifcItems";
 
 interface CategoryStyle {
   pattern: RegExp;
+  itemName?: RegExp;
   color: number;
   label: string;
 }
 
+// Only override objects that need a digital-twin palette. The updated IFC's
+// windows, entrance door, stainless turnstiles, shelving and air-conditioning
+// enclosures contain authored multi-material colours based on the reference
+// photos; leaving those items untouched preserves their component detail.
 const STYLES: CategoryStyle[] = [
-  // Warm tan, suggests wood / vinyl plank flooring.
-  { pattern: /IfcSlab/i,      color: 0xa9866b, label: "slabs (floor)" },
-  // Subtle off-white plaster, leans warm so it doesn't clash with the
-  // floor.
-  { pattern: /IfcWall/i,      color: 0xe6e0d5, label: "walls" },
-  // Medium-dark wood, clearly distinct from both walls and floor.
-  { pattern: /IfcDoor/i,      color: 0x5a3a22, label: "doors" },
-  // Neutral cabinet beige, slightly cooler than the walls.
-  { pattern: /IfcFurniture/i, color: 0x9c8a76, label: "furniture" },
+  { pattern: /IfcSlab/i,                color: 0x383d3b, label: "slabs (rubber floor)" },
+  { pattern: /IfcWall/i,                color: 0xebe3cf, label: "walls (warm cream)" },
+  { pattern: /IfcColumn/i,              color: 0xbec0bc, label: "concrete columns" },
+  {
+    pattern: /IfcFurniture/i,
+    itemName: /^Workbench:/i,
+    color: 0xbfa276,
+    label: "workbenches",
+  },
+  {
+    pattern: /IfcElectricAppliance/i,
+    itemName: /^Station_/i,
+    color: 0xaab3b8,
+    label: "test equipment",
+  },
 ];
 
-/** Apply per-IFC-class architectural colouring to the loaded model.
- * One-shot: call after IFC load but before the live highlighter starts.
+/** Apply persistent per-IFC-class colouring to the loaded model.
+ * One-shot: call after IFC load and before status overlays are attached.
  *
  * `core` is awaited at the end to flush the highlight queue so the
  * LOD shader picks up the changes immediately. */
@@ -58,18 +66,17 @@ export async function applyArchitecturalStyling(
   for (const style of STYLES) {
     const key = Object.keys(byCategory).find((k) => style.pattern.test(k));
     if (!key) continue;
-    const ids = byCategory[key];
+    const categoryIds = byCategory[key];
+    const ids = style.itemName
+      ? await filterItemIdsByName(model, categoryIds, style.itemName)
+      : categoryIds;
     if (!ids || ids.length === 0) continue;
 
-    const material: FRAGS.MaterialDefinition = {
-      color: new THREE.Color(style.color),
-      renderedFaces: FRAGS.RenderedFaces.TWO,
-      opacity: 1,
-      transparent: false,
-    };
-
     promises.push(
-      model.highlight(ids, material)
+      // setColor is persistent across Fragments LOD refreshes and preserves
+      // each element's original opacity/rendering properties. A highlight
+      // material can be discarded when the worker rebuilds a visible LOD.
+      model.setColor(ids, new THREE.Color(style.color))
         .then(() => console.info(`applyArchitecturalStyling: ${ids.length} ${style.label}`))
         .catch((err: unknown) => console.warn(
           `applyArchitecturalStyling: ${style.label} failed`, err,

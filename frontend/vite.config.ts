@@ -1,10 +1,10 @@
 /**
  * Vite config.
  *
- * The apartment IFC lives at `model/apartment.ifc` (the project's BIM
+ * The apartment IFC lives at `model/electronicslab.ifc` (the project's BIM
  * source folder), not in `frontend/public/`. Rather than duplicating it
  * into `public/`, this middleware serves it directly from the source
- * location under the URL `/apartment.ifc`. Single source of truth, no
+ * location under the URL `/electronicslab.ifc`. Single source of truth, no
  * copy to keep in sync, and updates to the IFC are picked up on the
  * next reload.
  *
@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 // File aliases served by the dev middleware:
-//   /apartment.ifc       -> ../model/apartment.ifc   (the BIM source)
+//   /electronicslab.ifc       -> ../model/electronicslab.ifc   (the BIM source)
 //   /web-ifc.wasm        -> node_modules/web-ifc/web-ifc.wasm
 //   /web-ifc-mt.wasm     -> node_modules/web-ifc/web-ifc-mt.wasm
 //
@@ -27,8 +27,8 @@ import { resolve } from "node:path";
 // CDN copy). Serving the local copy guarantees the WASM matches the JS
 // glue in our node_modules.
 const FILE_ROUTES: Record<string, string> = {
-  "/apartment.ifc":
-    resolve(import.meta.dirname, "..", "model", "apartment.ifc"),
+  "/electronicslab.ifc":
+    resolve(import.meta.dirname, "..", "model", "electronicslab.ifc"),
   "/web-ifc.wasm":
     resolve(import.meta.dirname, "node_modules", "web-ifc", "web-ifc.wasm"),
   "/web-ifc-mt.wasm":

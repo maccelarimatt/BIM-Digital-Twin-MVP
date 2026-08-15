@@ -13,7 +13,8 @@ dist-ssr
 *.local
 
 # Derived artefacts copied here by scripts/sync-assets.mjs at prebuild.
-# Canonical sources: ../model/apartment.ifc, node_modules/web-ifc/*.wasm.
+# Canonical sources: ../model/electronicslab.ifc, node_modules/web-ifc/*.wasm.
+public/electronicslab.ifc
 public/apartment.ifc
 public/web-ifc.wasm
 public/web-ifc-mt.wasm

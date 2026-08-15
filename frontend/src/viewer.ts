@@ -24,7 +24,7 @@
 
 import * as THREE from "three";
 import * as OBC from "@thatopen/components";
-import type * as FRAGS from "@thatopen/fragments";
+import * as FRAGS from "@thatopen/fragments";
 import {
   CSS2DRenderer,
   CSS2DObject,
@@ -35,8 +35,11 @@ export interface ViewerHandles {
   world: OBC.SimpleWorld<OBC.SimpleScene, OBC.SimpleCamera, OBC.SimpleRenderer>;
   scene: THREE.Scene;
   css2d: CSS2DRenderer;
-  /** Container for marker meshes; added to the scene at boot. */
-  markerLayer: THREE.Group;
+  /** Group under which page-level overlays (station labels, fake
+   * equipment meshes, etc.) can be added. Kept separate from the IFC
+   * model tree so it can be cleared / toggled without walking the
+   * fragments model. */
+  overlayGroup: THREE.Group;
 }
 
 /** Returned from loadIfc() so downstream code can drive setColor /
@@ -49,7 +52,7 @@ export interface LoadedIfc {
   model: FRAGS.FragmentsModel;
 }
 
-const IFC_URL = "/apartment.ifc";
+const IFC_URL = "/electronicslab.ifc";
 
 /** Initialise the renderer + scene + camera + grid and attach to the
  * given container element. Does NOT load the IFC -- call loadIfc() for
@@ -68,40 +71,32 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   // applies background colour, lights, etc.
   world.scene.setup();
 
-  // Soft shadows + tuned lighting for depth without washing materials
-  // out. Default SimpleScene lighting is calibrated for an empty grey
-  // shell; once real IFC materials show up the ambient floor dominates
-  // and everything reads as near-white. Bringing ambient down hard,
-  // keeping a moderate directional for shape, and rendering soft
-  // shadows gives the model presence while leaving the status colours
-  // (green / amber / grey) dominant.
+  // Neutral industrial interior lighting. The real lab has warm ceiling
+  // panels, but most surfaces are grey/white; a warm key plus a cooler
+  // ambient fill keeps the timber readable without tinting the entire
+  // room yellow.
   world.renderer.three.shadowMap.enabled = true;
   world.renderer.three.shadowMap.type = THREE.PCFSoftShadowMap;
 
   for (const light of world.scene.directionalLights.values()) {
-    light.intensity *= 0.7;
+    light.color.setHex(0xfff3dc);
+    light.intensity = 1.15;
     light.castShadow = true;
+    // three.js defaults the shadow map to 512px, which is ~6 cm per
+    // texel across a 30 m hall -- far too coarse for bench kit.
     light.shadow.mapSize.set(2048, 2048);
-    // Frustum sized for an apartment-scale model. If you load a larger
-    // building, widen these or recompute from the model bounding box.
-    const cam = light.shadow.camera as THREE.OrthographicCamera;
-    cam.near = 0.1;
-    cam.far = 40;
-    cam.left = -12;
-    cam.right = 12;
-    cam.top = 12;
-    cam.bottom = -12;
-    cam.updateProjectionMatrix();
-    light.shadow.bias = -0.0005;  // reduce shadow acne
-    light.shadow.radius = 4;       // soft penumbra
+    light.shadow.bias = -0.0005;
+    light.shadow.normalBias = 0.02;
   }
   for (const light of world.scene.ambientLights.values()) {
-    light.intensity *= 0.35;
+    light.color.setHex(0xe8edf0);
+    light.intensity = 0.85;
   }
+  const hemi = new THREE.HemisphereLight(0xfff5e6, 0x3d4344, 0.3);
+  world.scene.three.add(hemi);
 
-  // Grid helps the user orient themselves while we have a sparse model.
-  const grids = components.get(OBC.Grids);
-  grids.create(world);
+  // No grid plane. Add a Grids component here if orientation is
+  // needed again.
 
   // Start the engine update loop. Must come AFTER scene/camera/renderer
   // are assigned.
@@ -135,26 +130,36 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   });
   ro.observe(container);
 
-  // Container for marker spheres; markers.ts populates it.
-  const markerLayer = new THREE.Group();
-  markerLayer.name = "markers";
-  world.scene.three.add(markerLayer);
+  // Container for page-level overlays (station labels, equipment
+  // props, marker meshes, etc.). Anything added here sits above the
+  // IFC in the same scene but is easy to identify + toggle later.
+  const overlayGroup = new THREE.Group();
+  overlayGroup.name = "overlays";
+  world.scene.three.add(overlayGroup);
 
   return {
     components,
     world,
     scene: world.scene.three,
     css2d,
-    markerLayer,
+    overlayGroup,
   };
 }
 
-/** Fetch and load the apartment IFC. Logs the model's bounding box so
- * the user can sanity-check coordinate units before tweaking
+/** Fetch and load the electronics-lab IFC. Logs the model's bounding
+ * box so the user can sanity-check coordinate units before tweaking
  * markers.json. Returns null if the file is missing (404). */
 export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null> {
   const fragments = handles.components.get(OBC.FragmentsManager);
   fragments.init(await OBC.FragmentsManager.getWorker());
+
+  // Fragments defaults to graphicsQuality=0 and may replace or completely
+  // cull small representations. That is useful for city-scale models, but
+  // this lab is made up of many small parts: bench legs, instrument knobs,
+  // sockets and buttons. Keep the import at the engine's highest quality.
+  // The value is copied onto the model when IfcLoader.load() runs, so it
+  // must be configured before the load below.
+  fragments.core.settings.graphicsQuality = 1;
 
   const ifcLoader = handles.components.get(OBC.IfcLoader);
   // Use the WASM that ships in our node_modules instead of the CDN.
@@ -172,7 +177,7 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
     const res = await fetch(IFC_URL);
     if (!res.ok) {
       console.warn(`No IFC at ${IFC_URL} (HTTP ${res.status}); the viewer ` +
-                   "will render an empty grid. Drop apartment.ifc into public/.");
+                   "will render an empty grid. Drop electronicslab.ifc into model/.");
       return null;
     }
     bytes = new Uint8Array(await res.arrayBuffer());
@@ -184,7 +189,7 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   console.log(`Loaded ${IFC_URL} (${bytes.byteLength} bytes), parsing...`);
   let model;
   try {
-    model = await ifcLoader.load(bytes, true, "apartment");
+    model = await ifcLoader.load(bytes, true, "electronicslab");
   } catch (err) {
     console.error("IfcLoader.load failed:", err);
     return null;
@@ -196,6 +201,14 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // renders nothing visible. See FragmentsModel.useCamera in
   // node_modules/@thatopen/fragments/dist/index.d.ts.
   model.useCamera(handles.world.camera.three);
+
+  // The complete lab is still a modest scene (roughly 700k instanced
+  // triangles), so preserve every authored representation instead of using
+  // the default distance-based wire/hidden LODs. In particular, the source
+  // IFC stores each device control as its own small tessellated part; the
+  // default LOD mode was dropping those parts even though they parsed
+  // successfully.
+  await model.setLodMode(FRAGS.LodMode.ALL_VISIBLE);
 
   // Hide IfcSpace volumes (the translucent room boxes) so they do not
   // obscure the geometry. The fragments engine still holds the data,
@@ -212,17 +225,34 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
     console.warn("Failed to hide IfcSpace items:", err);
   }
 
-  // Walk the loaded model and enable shadow cast/receive on every mesh
-  // so the directional light's shadow map actually affects them. The
-  // fragments LOD streams in tiles on camera move; meshes that arrive
-  // later won't get the flags, but at apartment scale the whole model
-  // is in frustum from the fitToBox call below.
-  model.object.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+  // Diagnostic: log the IFC categories the fragments engine actually
+  // loaded, with per-category counts. Handy when a re-export appears
+  // to have stripped detail. Compare against what Bonsai / Blender
+  // shows and you can tell whether the missing pieces are absent
+  // from the export or just being culled by LOD downstream.
+  try {
+    const cats = await model.getCategories();
+    const counts: Record<string, number> = {};
+    for (const cat of cats) {
+      const items = await model.getItemsOfCategories([
+        new RegExp(`^${cat}$`, "i"),
+      ]);
+      const total = Object.values(items).flat().length;
+      if (total > 0) counts[cat] = total;
     }
-  });
+    const summary = Object.entries(counts)
+      .sort(([, a], [, b]) => b - a)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    console.info(`IFC categories present: ${summary}`);
+  } catch (err) {
+    console.warn("Could not enumerate IFC categories:", err);
+  }
+
+  // Shadow cast/receive flags are applied further down, after the
+  // first forced fragments update. They cannot be set here:
+  // model.object holds no meshes yet (same reason the bounding box
+  // below is read from the fragments core rather than the THREE tree).
 
   // Read the true model extent from the fragments core (the THREE
   // Object3D tree is empty until tiles stream in, so setFromObject
@@ -267,6 +297,7 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
       true,
     );
     await handles.world.camera.controls.fitToBox(box, true);
+    constrainCameraToModel(handles.world.camera, box);
   } else {
     await handles.world.camera.controls.fitToSphere(model.object, true);
   }
@@ -277,7 +308,104 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // moment after the camera fits.
   await fragments.core.update(true);
 
+  // Shadows, part two. Both halves need things that only exist here:
+  // the shadow camera needs the model extent, and the meshes do not
+  // exist until tiles have streamed in (hence after the update above).
+  if (box && !box.isEmpty()) {
+    fitShadowCameras(handles.world.scene, box);
+  }
+  applyShadowFlags(model.object);
+  // The LOD system keeps creating tile meshes as the camera moves, so
+  // meshes appear after this point too. Re-apply every frame; the
+  // WeakSet guard makes repeat calls near-free.
+  handles.world.onAfterUpdate.add(() => applyShadowFlags(model.object));
+
   return { object: model.object, model };
+}
+
+/**
+ * Keep navigation centred on the lab without removing useful orbit controls.
+ *
+ * CameraControls treats its boundary as a limit for the orbit target, while
+ * min/maxDistance limit dollying. Together they prevent a large pan or wheel
+ * gesture from losing the building while still allowing close inspection of
+ * individual instruments.
+ */
+function constrainCameraToModel(camera: OBC.SimpleCamera, box: THREE.Box3): void {
+  const controls = camera.controls;
+  const size = box.getSize(new THREE.Vector3());
+  const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+  const horizontalPadding = Math.max(size.x, size.z) * 0.12;
+  const verticalPadding = Math.max(size.y, 1.5);
+  const boundary = box.clone();
+
+  boundary.min.add(new THREE.Vector3(
+    -horizontalPadding,
+    -verticalPadding,
+    -horizontalPadding,
+  ));
+  boundary.max.add(new THREE.Vector3(
+    horizontalPadding,
+    verticalPadding,
+    horizontalPadding,
+  ));
+
+  controls.setBoundary(boundary);
+  controls.boundaryFriction = 0;
+  controls.boundaryEnclosesCamera = false;
+  controls.infinityDolly = false;
+  controls.minDistance = Math.max(0.4, radius * 0.025);
+  // Allow a little more context than the fitted opening view, but prevent
+  // zooming out until the lab becomes a tiny speck or disappears entirely.
+  controls.maxDistance = Math.max(controls.distance * 1.35, radius * 2.5);
+}
+
+/** Meshes already given shadow flags, so the per-frame re-apply only
+ * touches tiles that have just streamed in. */
+const shadowFlagged = new WeakSet<THREE.Object3D>();
+
+/** Set castShadow / receiveShadow on every mesh under `root`. Safe to
+ * call repeatedly -- already-flagged meshes are skipped. */
+function applyShadowFlags(root: THREE.Object3D): void {
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    if (shadowFlagged.has(child)) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    shadowFlagged.add(child);
+  });
+}
+
+/** Aim each directional light at the model centre and size its
+ * orthographic shadow camera to cover the whole bounding box.
+ *
+ * three.js defaults the shadow frustum to +/-5 units around the
+ * light's target at the origin. This model is ~24 x 30 m centred well
+ * away from the origin, so the default would shadow a small patch and
+ * clip everything else. */
+function fitShadowCameras(scene: OBC.SimpleScene, box: THREE.Box3): void {
+  const centre = box.getCenter(new THREE.Vector3());
+  const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+
+  for (const light of scene.directionalLights.values()) {
+    // Keep the configured direction; just move the light out along it
+    // far enough that the model sits inside the near/far span.
+    const dir = light.position.clone().normalize();
+    light.position.copy(centre).addScaledVector(dir, radius * 2);
+    light.target.position.copy(centre);
+    // The target must be in the scene graph for its matrixWorld -- and
+    // therefore the light's direction -- to update.
+    scene.three.add(light.target);
+
+    const cam = light.shadow.camera;
+    cam.left = -radius;
+    cam.right = radius;
+    cam.top = radius;
+    cam.bottom = -radius;
+    cam.near = 0.1;
+    cam.far = radius * 4;
+    cam.updateProjectionMatrix();
+  }
 }
 
 /** Helper used by the optional ?pick coordinate picker. Returns the
