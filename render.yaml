@@ -11,7 +11,7 @@
 
 services:
   - type: web
-    name: apartment-twin
+    name: electronics_lab
     env: docker
     plan: free
     region: frankfurt    # closest free region to Johannesburg
