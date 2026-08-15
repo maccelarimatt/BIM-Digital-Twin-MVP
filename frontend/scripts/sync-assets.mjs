@@ -23,9 +23,9 @@ const PUBLIC_DIR = resolve(FRONTEND_DIR, "public");
 
 const ASSETS = [
   {
-    src: resolve(REPO_ROOT, "model", "apartment.ifc"),
-    dst: resolve(PUBLIC_DIR, "apartment.ifc"),
-    label: "apartment.ifc",
+    src: resolve(REPO_ROOT, "model", "electronicslab.ifc"),
+    dst: resolve(PUBLIC_DIR, "electronicslab.ifc"),
+    label: "electronicslab.ifc",
     required: true,
   },
   {

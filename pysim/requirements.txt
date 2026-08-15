@@ -1,6 +1,6 @@
-# Behavioural apartment simulator -- runtime dependencies.
+# pysim now serves the built frontend bundle over HTTP only.
+# The WebSocket simulator has been removed; there are no runtime
+# Python dependencies beyond the standard library.
 #
-# Only one. The HTTP server for the static GUI is stdlib (http.server),
-# and the model is pure Python.
-
-websockets>=12.0
+# This file is kept so the Dockerfile / render.yaml don't have to
+# special-case a missing requirements.txt.

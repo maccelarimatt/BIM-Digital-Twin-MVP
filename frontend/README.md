@@ -30,9 +30,9 @@ VITE_WS_URL=ws://192.168.1.50:8765 npm run dev
 
 ## The IFC model
 
-The viewer reads from `model/apartment.ifc` at the repo root — the
+The viewer reads from `model/electronicslab.ifc` at the repo root — the
 project's BIM source folder, not `frontend/public/`. A small middleware
-in [`vite.config.ts`](./vite.config.ts) maps the URL `/apartment.ifc` to
+in [`vite.config.ts`](./vite.config.ts) maps the URL `/electronicslab.ifc` to
 that source file, so the IFC has one canonical location and updates are
 picked up on the next reload.
 
@@ -126,7 +126,7 @@ frontend/
 ├── index.html
 ├── package.json
 ├── tsconfig.json
-├── vite.config.ts       middleware mapping /apartment.ifc -> ../model/apartment.ifc
+├── vite.config.ts       middleware mapping /electronicslab.ifc -> ../model/electronicslab.ifc
 ├── public/              (currently just favicon/icons)
 └── src/
     ├── main.ts          entry point

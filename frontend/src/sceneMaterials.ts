@@ -22,16 +22,23 @@ interface CategoryStyle {
   label: string;
 }
 
+// Palette tuned to the electronics-lab photo, warmed up so the shell
+// reads with colour rather than looking washed-grey:
+//   - mid-tone charcoal rubber tile floor (lighter than pitch black
+//     so shadows read, not gloomy)
+//   - painted plaster walls, warm cream
+//   - saturated red service door (the visible door in the photo)
+//   - light beech workbench top -- clearly wood
 const STYLES: CategoryStyle[] = [
-  // Warm tan, suggests wood / vinyl plank flooring.
-  { pattern: /IfcSlab/i,      color: 0xa9866b, label: "slabs (floor)" },
-  // Subtle off-white plaster, leans warm so it doesn't clash with the
-  // floor.
-  { pattern: /IfcWall/i,      color: 0xe6e0d5, label: "walls" },
-  // Medium-dark wood, clearly distinct from both walls and floor.
-  { pattern: /IfcDoor/i,      color: 0x5a3a22, label: "doors" },
-  // Neutral cabinet beige, slightly cooler than the walls.
-  { pattern: /IfcFurniture/i, color: 0x9c8a76, label: "furniture" },
+  // Slightly lighter, cooler charcoal so it looks like real rubber
+  // floor tiles rather than tarmac.
+  { pattern: /IfcSlab/i,      color: 0x41474f, label: "slabs (floor)" },
+  // Cream-white plaster, warm.
+  { pattern: /IfcWall/i,      color: 0xf2ede0, label: "walls" },
+  // Saturated brick-red, closer to the actual door hue.
+  { pattern: /IfcDoor/i,      color: 0xa8443c, label: "doors" },
+  // Warmer beech workbench top -- clearly wood.
+  { pattern: /IfcFurniture/i, color: 0xd6b789, label: "furniture / benches" },
 ];
 
 /** Apply per-IFC-class architectural colouring to the loaded model.
