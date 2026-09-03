@@ -40,6 +40,15 @@ const ASSETS = [
     label: "web-ifc-mt.wasm",
     required: true,
   },
+  {
+    // FragmentsManager.getWorker() downloads this from unpkg at runtime.
+    // The Pi hotspot is deliberately offline, so ship the exact worker that
+    // matches the installed @thatopen/fragments package instead.
+    src: resolve(FRONTEND_DIR, "node_modules", "@thatopen", "fragments", "dist", "Worker", "worker.mjs"),
+    dst: resolve(PUBLIC_DIR, "fragments-worker.mjs"),
+    label: "fragments-worker.mjs",
+    required: true,
+  },
 ];
 
 if (!existsSync(PUBLIC_DIR)) {

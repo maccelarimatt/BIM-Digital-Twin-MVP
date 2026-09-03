@@ -6,8 +6,8 @@ Static-file server for the electronics-lab digital twin.
 
 - `server.py` — a small `http.server`-based HTTP server that serves
   the built frontend bundle at `frontend/dist/`, plus a `/health`
-  endpoint for cloud host liveness probes. Reads `$PORT` (Render
-  convention) and binds `0.0.0.0` when set; otherwise binds
+  endpoint for liveness probes. Reads `$PORT` and binds `0.0.0.0`
+  when set; otherwise binds
   `localhost` on port 8000 for local dev.
 - `requirements.txt` — currently empty. The runtime is stdlib only.
 
@@ -41,10 +41,9 @@ npm run dev
 ```
 
 Vite serves the app on `http://localhost:5173/`. `pysim/server.py` is
-only needed for the production-style single-URL deployment (Render).
+only needed for the production-style single-URL Docker build.
 
-## Deployment
+## Container runtime
 
-`pysim/server.py` is the `CMD` in the project `Dockerfile` and the
-service declared in `render.yaml`. It serves the built frontend on
-whatever port Render injects via `$PORT`. See [`../DEPLOY.md`](../DEPLOY.md).
+`pysim/server.py` is the `CMD` in the project `Dockerfile`. It serves
+the built frontend on the port supplied through `$PORT`.

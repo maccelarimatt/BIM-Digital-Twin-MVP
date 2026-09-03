@@ -27,6 +27,7 @@ import os
 import socketserver
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 logger = logging.getLogger("pysim")
@@ -75,6 +76,43 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+
+        # dnsmasq resolves connectivity-check hosts (for example
+        # connectivitycheck.gstatic.com) to this server. An explicit redirect
+        # is the strongest legacy captive-portal signal for Android/iOS. Only
+        # enable it in hotspot mode so ordinary local/cloud serving is intact.
+        portal_url = os.environ.get("CAPTIVE_PORTAL_URL")
+        if portal_url:
+            request_host = self.headers.get("Host", "").partition(":")[0].lower()
+            portal_host = (urlsplit(portal_url).hostname or "").lower()
+            local_hosts = {portal_host, "localhost", "127.0.0.1"}
+            if request_host and request_host not in local_hosts:
+                self.send_response(http.HTTPStatus.FOUND)
+                self.send_header("Location", portal_url)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        # Common captive-portal connectivity probes. Returning the app rather
+        # than each vendor's expected "internet available" response makes the
+        # phone display its Wi-Fi sign-in/open-network prompt. The DHCP server
+        # also advertises the portal URL directly (RFC 8910).
+        captive_probes = {
+            "/generate_204",          # Android
+            "/gen_204",
+            "/hotspot-detect.html",  # Apple
+            "/library/test/success.html",
+            "/connecttest.txt",      # Windows
+            "/ncsi.txt",
+            "/canonical.html",       # Firefox
+            "/success.txt",
+        }
+        if path in captive_probes:
+            self.send_response(http.HTTPStatus.FOUND)
+            self.send_header("Location", portal_url or "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         # /health -- tiny liveness probe.
         if path == "/health":

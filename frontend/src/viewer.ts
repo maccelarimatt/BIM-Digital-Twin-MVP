@@ -53,6 +53,12 @@ export interface LoadedIfc {
 }
 
 const IFC_URL = "/electronicslab.ifc";
+const FRAGMENTS_WORKER_URL = "/fragments-worker.mjs";
+
+// Phones generally have less GPU memory and very high device-pixel ratios.
+// Full-resolution soft shadows can exhaust the WebGL context before the IFC
+// appears, so use a lighter rendering profile for touch-first devices.
+const constrainedDevice = window.matchMedia("(pointer: coarse)").matches;
 
 /** Initialise the renderer + scene + camera + grid and attach to the
  * given container element. Does NOT load the IFC -- call loadIfc() for
@@ -67,6 +73,11 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   world.renderer = new OBC.SimpleRenderer(components, container);
   world.camera = new OBC.SimpleCamera(components);
 
+  world.renderer.three.setPixelRatio(Math.min(
+    window.devicePixelRatio || 1,
+    constrainedDevice ? 1.25 : 2,
+  ));
+
   // SimpleScene exposes a configurator with sensible defaults; setup()
   // applies background colour, lights, etc.
   world.scene.setup();
@@ -75,7 +86,7 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
   // panels, but most surfaces are grey/white; a warm key plus a cooler
   // ambient fill keeps the timber readable without tinting the entire
   // room yellow.
-  world.renderer.three.shadowMap.enabled = true;
+  world.renderer.three.shadowMap.enabled = !constrainedDevice;
   world.renderer.three.shadowMap.type = THREE.PCFSoftShadowMap;
 
   for (const light of world.scene.directionalLights.values()) {
@@ -84,7 +95,7 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
     light.castShadow = true;
     // three.js defaults the shadow map to 512px, which is ~6 cm per
     // texel across a 30 m hall -- far too coarse for bench kit.
-    light.shadow.mapSize.set(2048, 2048);
+    light.shadow.mapSize.set(constrainedDevice ? 512 : 2048, constrainedDevice ? 512 : 2048);
     light.shadow.bias = -0.0005;
     light.shadow.normalBias = 0.02;
   }
@@ -151,7 +162,9 @@ export async function bootViewer(container: HTMLElement): Promise<ViewerHandles>
  * markers.json. Returns null if the file is missing (404). */
 export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null> {
   const fragments = handles.components.get(OBC.FragmentsManager);
-  fragments.init(await OBC.FragmentsManager.getWorker());
+  // Do not use FragmentsManager.getWorker(): it fetches from unpkg, which is
+  // unreachable when a phone is connected to the Pi's offline hotspot.
+  fragments.init(new URL(FRAGMENTS_WORKER_URL, window.location.href).href);
 
   // Fragments defaults to graphicsQuality=0 and may replace or completely
   // cull small representations. That is useful for city-scale models, but
@@ -311,14 +324,17 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // Shadows, part two. Both halves need things that only exist here:
   // the shadow camera needs the model extent, and the meshes do not
   // exist until tiles have streamed in (hence after the update above).
-  if (box && !box.isEmpty()) {
+  const shadowsEnabled = handles.world.renderer?.three.shadowMap.enabled ?? false;
+  if (shadowsEnabled && box && !box.isEmpty()) {
     fitShadowCameras(handles.world.scene, box);
   }
-  applyShadowFlags(model.object);
+  if (shadowsEnabled) applyShadowFlags(model.object);
   // The LOD system keeps creating tile meshes as the camera moves, so
   // meshes appear after this point too. Re-apply every frame; the
   // WeakSet guard makes repeat calls near-free.
-  handles.world.onAfterUpdate.add(() => applyShadowFlags(model.object));
+  if (shadowsEnabled) {
+    handles.world.onAfterUpdate.add(() => applyShadowFlags(model.object));
+  }
 
   return { object: model.object, model };
 }

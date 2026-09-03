@@ -18,8 +18,6 @@ The current build is a working end-to-end demo:
   meshes live from the simulator's WebSocket stream — green on grid,
   amber on UPS, grey when off.
 
-The demo is hosted on Render — see [DEPLOY.md](DEPLOY.md).
-
 ## Architecture
 
 ```
@@ -45,9 +43,7 @@ every connected browser.
 ├── pysim/           Python behavioural simulator (WebSocket + tick loop)
 ├── model/           Bonsai source and the apartment IFC
 ├── iot/             Phase-next groundwork: MQTT + sensor pipeline (skeleton)
-├── Dockerfile       Two-stage build (Node bundles frontend; Python serves)
-├── render.yaml      Render Blueprint for the hosted deployment
-└── DEPLOY.md        Hosting walk-through
+└── Dockerfile       Two-stage build (Node bundles frontend; Python serves)
 ```
 
 ## Data contract
@@ -63,6 +59,44 @@ live mesh recolouring work. The TypeScript type definitions live in
 are documented in [model/README.md](model/README.md).
 
 The same `id` is the join key for the upcoming IoT pipeline (`iot/`).
+
+## Host on a Raspberry Pi (one command)
+
+From the repository root, run:
+
+```bash
+./run.sh
+```
+
+The script builds the production site in Docker, disconnects the Pi from its
+current Wi-Fi, and creates a temporary WPA2 hotspot. On another device, join:
+
+```text
+Wi-Fi:    Bidvest Smart Solutions Twin Lab
+Password: BidvestTwin
+```
+
+The phone should show a Wi-Fi sign-in/open-network notification and open the
+twin automatically. If it does not, browse to `http://10.42.0.1/`. The hotspot
+uses ordinary HTTP on port 80 so there is no port number to remember. This
+direct connection does not depend on the university network and normally will
+not provide internet access while connected.
+
+Press `Ctrl+C` to stop it. A normal Raspberry Pi shutdown also stops and removes
+the container cleanly. The container explicitly has no restart policy, so it
+will **not** start when the Pi boots; it only runs after you invoke `./run.sh`.
+Docker is the only prerequisite; Node and Python run inside the image.
+Subsequent builds reuse Docker's cache.
+
+The port, hotspot name, password, and displayed local domain are configurable:
+
+```bash
+PORT=8080 HOTSPOT_SSID="Twin Lab" HOTSPOT_PASSWORD="choose-a-password" ./run.sh
+```
+
+Stopping the script removes the temporary hotspot and allows NetworkManager to
+reconnect to its usual saved network. The hotspot profile has autostart disabled
+and is also removed during cleanup, so it cannot start when the Pi boots.
 
 ## Local development
 
@@ -82,11 +116,9 @@ Open the printed Vite URL (typically <http://localhost:5173/>). The
 frontend's WebSocket client connects to `ws://localhost:8000/ws` in
 dev and the page's own host (`wss://`) in production.
 
-For deployment, see [DEPLOY.md](DEPLOY.md).
-
 ## Status
 
-The hosted demo is the current deliverable. The next phase scaffolds
+The Raspberry Pi demo is the current deliverable. The next phase scaffolds
 the IoT pipeline under `iot/` — Mosquitto broker, MQTT normaliser,
 telemetry logger, and ESP32 thermal-sensor firmware placeholder —
 keyed by the same asset register so it slots in alongside the
