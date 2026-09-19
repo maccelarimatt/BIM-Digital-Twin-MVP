@@ -1,75 +1,58 @@
-// Copies the apartment IFC and the web-ifc WASM files into
-// frontend/public/ so `vite build` picks them up as static assets.
+// Prepares the derived runtime assets in frontend/public/ so `vite build`
+// ships them as static files:
 //
-// During DEV the same files are served by the middleware in
-// vite.config.ts -- so they live in their canonical locations
-// (model/, node_modules/) and are not duplicated.
+//   electronicslab.frag    converted from ../model/electronicslab.ifc
+//   fragments-worker.mjs   the worker matching the installed @thatopen/fragments
 //
-// During BUILD there is no dev server to run the middleware, so the
-// files must be present in public/ for Vite to bundle them. This
-// script runs as `prebuild` so `npm run build` always sees fresh
-// copies.
+// During DEV the same URLs are served by the middleware in vite.config.ts
+// straight from their canonical sources, so nothing here needs re-running
+// after an IFC re-export.
 //
-// The copied files are gitignored; they are derived artefacts.
+// The generated files are gitignored.
 
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { convertIfcToFragments } from "./convert-ifc.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = resolve(__dirname, "..");
 const REPO_ROOT = resolve(FRONTEND_DIR, "..");
 const PUBLIC_DIR = resolve(FRONTEND_DIR, "public");
 
-const ASSETS = [
-  {
-    src: resolve(REPO_ROOT, "model", "electronicslab.ifc"),
-    dst: resolve(PUBLIC_DIR, "electronicslab.ifc"),
-    label: "electronicslab.ifc",
-    required: true,
-  },
-  {
-    src: resolve(FRONTEND_DIR, "node_modules", "web-ifc", "web-ifc.wasm"),
-    dst: resolve(PUBLIC_DIR, "web-ifc.wasm"),
-    label: "web-ifc.wasm",
-    required: true,
-  },
-  {
-    src: resolve(FRONTEND_DIR, "node_modules", "web-ifc", "web-ifc-mt.wasm"),
-    dst: resolve(PUBLIC_DIR, "web-ifc-mt.wasm"),
-    label: "web-ifc-mt.wasm",
-    required: true,
-  },
-  {
-    // FragmentsManager.getWorker() downloads this from unpkg at runtime.
-    // The Pi hotspot is deliberately offline, so ship the exact worker that
-    // matches the installed @thatopen/fragments package instead.
-    src: resolve(FRONTEND_DIR, "node_modules", "@thatopen", "fragments", "dist", "Worker", "worker.mjs"),
-    dst: resolve(PUBLIC_DIR, "fragments-worker.mjs"),
-    label: "fragments-worker.mjs",
-    required: true,
-  },
-];
+const IFC_SRC = resolve(REPO_ROOT, "model", "electronicslab.ifc");
+const FRAG_DST = resolve(PUBLIC_DIR, "electronicslab.frag");
 
-if (!existsSync(PUBLIC_DIR)) {
-  mkdirSync(PUBLIC_DIR, { recursive: true });
-}
+// FragmentsManager.getWorker() downloads this from unpkg at runtime. The Pi
+// hotspot is deliberately offline, so ship the exact worker instead.
+const WORKER_SRC = resolve(
+  FRONTEND_DIR, "node_modules", "@thatopen", "fragments", "dist", "Worker", "worker.mjs",
+);
+const WORKER_DST = resolve(PUBLIC_DIR, "fragments-worker.mjs");
 
-let failures = 0;
-for (const a of ASSETS) {
-  if (!existsSync(a.src)) {
-    if (a.required) {
-      console.error(`sync-assets: missing required source: ${a.src}`);
-      failures++;
-    } else {
-      console.warn(`sync-assets: skipping (not present): ${a.src}`);
-    }
-    continue;
+// Earlier builds shipped the raw IFC and web-ifc WASM for in-browser
+// conversion. Remove any stale copies so they do not bloat dist/.
+const OBSOLETE = ["electronicslab.ifc", "apartment.ifc", "web-ifc.wasm", "web-ifc-mt.wasm"];
+
+mkdirSync(PUBLIC_DIR, { recursive: true });
+
+for (const src of [IFC_SRC, WORKER_SRC]) {
+  if (!existsSync(src)) {
+    console.error(`sync-assets: missing required source: ${src}`);
+    process.exit(1);
   }
-  copyFileSync(a.src, a.dst);
-  console.log(`sync-assets: ${a.label}  ->  public/${a.label}`);
 }
 
-if (failures > 0) {
-  process.exit(1);
-}
+for (const name of OBSOLETE) rmSync(resolve(PUBLIC_DIR, name), { force: true });
+
+copyFileSync(WORKER_SRC, WORKER_DST);
+console.log("sync-assets: fragments-worker.mjs  ->  public/fragments-worker.mjs");
+
+const t0 = performance.now();
+const frag = await convertIfcToFragments(IFC_SRC);
+writeFileSync(FRAG_DST, frag);
+console.log(
+  `sync-assets: electronicslab.ifc  ->  public/electronicslab.frag ` +
+  `(${(frag.byteLength / 1024).toFixed(0)} KB, ${((performance.now() - t0) / 1000).toFixed(1)} s)`,
+);

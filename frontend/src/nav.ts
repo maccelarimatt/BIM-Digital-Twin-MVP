@@ -1,9 +1,10 @@
 /**
- * Persistent top navigation bar: brand + tabs + theme toggle.
+ * Persistent header, laid out like bidvest.co.za: a white brand bar with
+ * the logo, over an indigo navigation bar with the page tabs.
  *
- * This build has no live backend, so there is no connection badge.
- * A quiet DEMO pill next to the tabs makes it clear the numbers on
- * the dashboard are placeholder data rather than a live feed.
+ * A quiet pill notes that only part of the dashboard is live: the
+ * environment sensors and camera are real, workstation and lighting
+ * figures are still placeholders.
  */
 
 import { ROUTES, currentRoute, navigate, onRouteChange, type Route } from "./router";
@@ -44,7 +45,7 @@ export function mountNav(container: HTMLElement): void {
       `).join("")}
     </nav>
     <div class="nav-right">
-      <span class="demo-pill" title="Dashboard values are placeholder data">DEMO DATA</span>
+      <span class="demo-pill" title="Temperature, pressure, humidity and the camera are live; workstation and lighting values are placeholder data">Partly demo data</span>
       <button class="icon-btn theme-toggle" id="theme-toggle" title="Toggle light or dark theme" aria-label="Toggle theme">
         <span class="theme-icon" aria-hidden="true">${themeIcon()}</span>
       </button>

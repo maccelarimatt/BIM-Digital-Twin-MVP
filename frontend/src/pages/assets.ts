@@ -48,8 +48,10 @@ function render(root: HTMLElement): void {
     <div class="page-inner">
       <div class="page-header">
         <div>
-          <div class="page-sub">Asset catalogue</div>
-          <h2 class="page-title">Workstations</h2>
+          <h2 class="page-title">
+            <span class="page-title-light">Asset catalogue</span>
+            <span class="page-title-bold">Workstations</span>
+          </h2>
         </div>
         <div class="page-controls">
           <span class="pill pill-info">${STATION_COUNT} tracked</span>

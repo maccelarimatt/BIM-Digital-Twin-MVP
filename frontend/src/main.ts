@@ -9,11 +9,14 @@
  *      time it is visited; on subsequent visits its DOM is simply
  *      shown again (keeps the WebGL scene alive between tab switches).
  *
- * There is no live simulator in this build. All demo values are
- * generated in the browser -- see frontend/src/data/workstations.ts.
- * When the IoT MQTT pipeline lands, that is the join point.
+ * Temperature, pressure, humidity and the camera come live from the host
+ * (see telemetry.ts); workstation and lighting values are still generated
+ * in the browser -- see frontend/src/data/workstations.ts.
  */
 
+// Bidvest's typeface, bundled rather than loaded from Google Fonts: phones on
+// the Pi hotspot have no internet access.
+import "@fontsource-variable/roboto-condensed/wght.css";
 import "./style.css";
 
 import { mountNav } from "./nav";

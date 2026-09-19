@@ -1,75 +1,81 @@
 /**
  * Vite config.
  *
- * The apartment IFC lives at `model/electronicslab.ifc` (the project's BIM
- * source folder), not in `frontend/public/`. Rather than duplicating it
- * into `public/`, this middleware serves it directly from the source
- * location under the URL `/electronicslab.ifc`. Single source of truth, no
- * copy to keep in sync, and updates to the IFC are picked up on the
- * next reload.
- *
- * Dev-server only; `vite build` would need a different approach if we
- * ever ship a static bundle.
+ * The lab model is authored as model/electronicslab.ifc, but the browser
+ * loads a pre-converted Fragments file (see scripts/convert-ifc.mjs). For
+ * production, `npm run build` generates it into public/. In dev, the
+ * middleware below converts on request and caches by the IFC's mtime, so a
+ * re-export from Bonsai shows up on the next reload with no extra step.
  */
 
 import { defineConfig } from "vite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-// File aliases served by the dev middleware:
-//   /electronicslab.ifc       -> ../model/electronicslab.ifc   (the BIM source)
-//   /web-ifc.wasm        -> node_modules/web-ifc/web-ifc.wasm
-//   /web-ifc-mt.wasm     -> node_modules/web-ifc/web-ifc-mt.wasm
-//
-// The WASM aliases exist because `IfcLoader.setup({ autoSetWasm: true })`
-// pulls WASM from a CDN that doesn't always version-match the installed
-// `web-ifc` (we hit `import object field 'a' is not an Object` with the
-// CDN copy). Serving the local copy guarantees the WASM matches the JS
-// glue in our node_modules.
-const FILE_ROUTES: Record<string, string> = {
-  "/electronicslab.ifc":
-    resolve(import.meta.dirname, "..", "model", "electronicslab.ifc"),
-  "/web-ifc.wasm":
-    resolve(import.meta.dirname, "node_modules", "web-ifc", "web-ifc.wasm"),
-  "/web-ifc-mt.wasm":
-    resolve(import.meta.dirname, "node_modules", "web-ifc", "web-ifc-mt.wasm"),
-};
+import { convertIfcToFragments } from "./scripts/convert-ifc.mjs";
 
-function contentTypeFor(urlPath: string): string {
-  if (urlPath.endsWith(".wasm")) return "application/wasm";
-  return "application/octet-stream";
+const IFC_PATH = resolve(import.meta.dirname, "..", "model", "electronicslab.ifc");
+// The offline Pi hotspot cannot reach unpkg, so the worker is always served
+// locally, matching the installed @thatopen/fragments exactly.
+const WORKER_PATH = resolve(
+  import.meta.dirname, "node_modules", "@thatopen", "fragments", "dist", "Worker", "worker.mjs",
+);
+
+let fragCache: { mtimeMs: number; bytes: Uint8Array } | null = null;
+
+async function currentFragments(): Promise<Uint8Array> {
+  const { mtimeMs } = statSync(IFC_PATH);
+  if (fragCache?.mtimeMs !== mtimeMs) {
+    const t0 = performance.now();
+    fragCache = { mtimeMs, bytes: await convertIfcToFragments(IFC_PATH) };
+    console.log(`[frag] converted electronicslab.ifc in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  }
+  return fragCache.bytes;
 }
 
 export default defineConfig({
+  // In dev the bundle is served by Vite on 5173 while the telemetry
+  // endpoints live on the Python server (8000), so /api is proxied to
+  // keep the frontend's fetch paths identical in dev and production.
+  server: {
+    proxy: {
+      "/api": {
+        target: process.env.TWIN_API_ORIGIN ?? "http://localhost:8000",
+        changeOrigin: true,
+      },
+    },
+  },
   plugins: [
     {
-      name: "static-file-aliases",
+      name: "model-assets",
       configureServer(server) {
-        // Root-level middleware: Vite's path-prefix form matched
-        // inconsistently against later middlewares, so do the routing
-        // ourselves.
-        server.middlewares.use((req, res, next) => {
+        server.middlewares.use(async (req, res, next) => {
           const urlPath = (req.url ?? "").split("?")[0];
-          const sourcePath = FILE_ROUTES[urlPath];
-          if (!sourcePath) {
-            next();
-            return;
+          try {
+            let body: Uint8Array;
+            let type: string;
+            if (urlPath === "/electronicslab.frag") {
+              if (!existsSync(IFC_PATH)) {
+                res.statusCode = 404;
+                res.end(`IFC not found at ${IFC_PATH}`);
+                return;
+              }
+              body = await currentFragments();
+              type = "application/octet-stream";
+            } else if (urlPath === "/fragments-worker.mjs") {
+              body = readFileSync(WORKER_PATH);
+              type = "text/javascript";
+            } else {
+              next();
+              return;
+            }
+            res.setHeader("Content-Type", type);
+            res.setHeader("Content-Length", String(body.byteLength));
+            res.setHeader("Cache-Control", "no-store");
+            res.end(body);
+          } catch (err) {
+            next(err);
           }
-          if (!existsSync(sourcePath)) {
-            res.statusCode = 404;
-            res.end(`File not found at ${sourcePath}`);
-            return;
-          }
-          const body = readFileSync(sourcePath);
-          res.setHeader("Content-Type", contentTypeFor(urlPath));
-          res.setHeader("Content-Length", String(body.byteLength));
-          // `no-store` (not `no-cache`!) actually prevents the browser
-          // from holding onto a copy. With `no-cache` we saw the IFC
-          // continue to load at a stale size after a re-export.
-          res.setHeader("Cache-Control", "no-store, must-revalidate");
-          res.setHeader("Pragma", "no-cache");
-          res.setHeader("Expires", "0");
-          res.end(body);
         });
       },
     },

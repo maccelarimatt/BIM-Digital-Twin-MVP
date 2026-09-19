@@ -30,11 +30,19 @@ VITE_WS_URL=ws://192.168.1.50:8765 npm run dev
 
 ## The IFC model
 
-The viewer reads from `model/electronicslab.ifc` at the repo root — the
-project's BIM source folder, not `frontend/public/`. A small middleware
-in [`vite.config.ts`](./vite.config.ts) maps the URL `/electronicslab.ifc` to
-that source file, so the IFC has one canonical location and updates are
-picked up on the next reload.
+The source model is `model/electronicslab.ifc` at the repo root, but the
+browser never downloads or parses the IFC. It loads
+`/electronicslab.frag`, a Fragments file produced from the IFC by
+[`scripts/convert-ifc.mjs`](./scripts/convert-ifc.mjs) using the same
+importer and settings `IfcLoader` would run in the browser, so the
+rendered geometry is identical. The `.frag` is about 130 KB, compared
+with 6 MB of IFC plus 1.3 MB of web-ifc WASM, and loading it skips
+several seconds of in-browser parsing.
+
+- `npm run build` converts it into `public/` (the `prebuild` step).
+- `npm run dev` converts on request in [`vite.config.ts`](./vite.config.ts)
+  and caches by the IFC's modification time, so a re-export from Bonsai
+  shows up on the next reload with no extra step.
 
 If the file is missing the viewer still loads — you'll see the grid
 plane and the markers stacked at the origin — so you can validate the

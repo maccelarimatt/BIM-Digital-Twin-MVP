@@ -1,8 +1,9 @@
 /* Electronics Lab Digital Twin -- global styles.
  *
- * Sharp, industrial visual language. Restrained navy accent, square-
- * ish corners, data-dense typography, no ornament. Tuned for an
- * R and D control-room read rather than a consumer app.
+ * Visual language follows bidvest.co.za: Roboto Condensed throughout,
+ * deep indigo (#14134c) text and navigation bar, Bidvest blue (#1b99d6)
+ * for rules and highlights, light-grey (#f4f4f4) page ground with white
+ * panels, square corners, and the "light word / bold word ----" heading.
  *
  * Sections:
  *   1. Theme tokens (dark + light)
@@ -19,60 +20,69 @@
 
 :root {
   color-scheme: light dark;
-  font-family: "Inter", ui-sans-serif, system-ui, -apple-system,
-               "Segoe UI", Helvetica, Arial, sans-serif;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  --brand:            #d97706;
-  --brand-dark:       #a35400;
-  --radius-sm:        2px;
-  --radius:           3px;
-  --radius-lg:        4px;
+  font-family: "Roboto Condensed Variable", "Roboto Condensed", "Arial Narrow",
+               ui-sans-serif, system-ui, sans-serif;
+  /* Brand constants, identical in both themes. */
+  --bv-indigo:        #14134c;
+  --bv-navy:          #0a274c;
+  --bv-blue:          #1b99d6;
+  --bv-sky:           #4a99d1;
+  --bv-red:           #c31f3d;
+  --nav-bar-bg:       var(--bv-indigo);
+  --radius-sm:        0;
+  --radius:           0;
+  --radius-lg:        0;
 }
 
-/* Dark palette. Accent stays in the Bidvest navy family, lightened
- * so it reads against the dark bg without losing brand identity. */
-:root[data-theme="dark"] {
-  --bg:             #0b0d12;
-  --bg-elevated:    #12151d;
-  --panel-bg:       #10131a;
-  --card-bg:        #141822;
-  --card-bg-hover:  #1a1f2b;
-  --border:         #232936;
-  --border-strong:  #313848;
-  --text:           #e8ebf1;
-  --text-dim:       #b0b6c3;
-  --muted:          #6b7386;
-  --accent:         #6a91d8;
-  --accent-hover:   #8aa9e2;
-  --accent-soft:    rgba(106, 145, 216, 0.14);
-  --ok:             #22c55e;
-  --warn:           #f59e0b;
-  --danger:         #ef4444;
-  --shadow-1:       0 1px 0 rgba(0,0,0,0.4);
-  --shadow-2:       0 6px 22px rgba(0,0,0,0.35);
-}
-
-/* Light palette. Accent is Bidvest deep navy -- the corporate wordmark
- * colour, used throughout the parent brand's dashboards. */
+/* Light palette: the corporate site's own colours. --accent is the
+ * Bidvest blue darkened just enough to pass WCAG AA as text on white;
+ * --accent-line is the true brand blue, used for rules and markers. */
 :root[data-theme="light"] {
-  --bg:             #f4f5f8;
+  --bg:             #f4f4f4;
   --bg-elevated:    #ffffff;
   --panel-bg:       #ffffff;
   --card-bg:        #ffffff;
-  --card-bg-hover:  #f4f6fa;
-  --border:         #d9dde3;
-  --border-strong:  #b7bdc8;
-  --text:           #0f1a4d;
-  --text-dim:       #3a4358;
-  --muted:          #6b7280;
-  --accent:         #0f1a4d;
-  --accent-hover:   #1a2560;
-  --accent-soft:    rgba(15, 26, 77, 0.08);
+  --card-bg-hover:  #f6f7fa;
+  --border:         #e1e1e6;
+  --border-strong:  #bcbec0;
+  --text:           #14134c;
+  --text-dim:       #3f3e6e;
+  --muted:          #6a6a78;
+  --accent:         #007db3;
+  --accent-hover:   #00699a;
+  --accent-soft:    rgba(0, 142, 196, 0.10);
+  --accent-line:    var(--bv-blue);
+  --heading-rule:   #14284b;
   --ok:             #157f3c;
   --warn:           #a95a0a;
-  --danger:         #b21f1f;
-  --shadow-1:       0 1px 0 rgba(15, 23, 42, 0.04);
-  --shadow-2:       0 6px 18px rgba(15, 23, 42, 0.08);
+  --danger:         #c31f3d;
+  --shadow-1:       0 1px 0 rgba(20, 19, 76, 0.05);
+  --shadow-2:       0 6px 18px rgba(20, 19, 76, 0.10);
+}
+
+/* Dark palette: the same indigo family taken down to night values, so
+ * the app still reads as Bidvest rather than generic dark grey. */
+:root[data-theme="dark"] {
+  --bg:             #0b0b24;
+  --bg-elevated:    #121233;
+  --panel-bg:       #101030;
+  --card-bg:        #15153b;
+  --card-bg-hover:  #1c1c49;
+  --border:         #26265c;
+  --border-strong:  #36367c;
+  --text:           #eef0fa;
+  --text-dim:       #b8bbd9;
+  --muted:          #8a8db5;
+  --accent:         #4ab4e8;
+  --accent-hover:   #74c6ee;
+  --accent-soft:    rgba(74, 180, 232, 0.14);
+  --accent-line:    var(--bv-blue);
+  --heading-rule:   #4a99d1;
+  --ok:             #22c55e;
+  --warn:           #f59e0b;
+  --danger:         #f0506e;
+  --shadow-1:       0 1px 0 rgba(0, 0, 0, 0.4);
+  --shadow-2:       0 6px 22px rgba(0, 0, 0, 0.35);
 }
 
 /* ------------------------------------------------------------------ */
@@ -88,7 +98,7 @@ html, body {
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
-  font-size: 14px;
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -106,19 +116,18 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
 #app {
   display: grid;
-  grid-template-rows: 60px 1fr;
+  grid-template-rows: 112px 1fr;
   height: 100vh;
   width: 100vw;
 }
 
+/* Two-tier header as on bidvest.co.za: white logo bar, then the indigo
+ * navigation bar with a thin Bidvest-blue rule along its top edge. */
 #nav {
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) auto minmax(280px, 1fr);
-  align-items: center;
-  gap: 24px;
-  padding: 0 24px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 66px 46px;
   background: var(--panel-bg);
-  border-bottom: 1px solid var(--border);
   z-index: 10;
 }
 
@@ -138,16 +147,24 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .page-inner {
   max-width: 1600px;
   margin: 0 auto;
-  padding: 24px 28px 48px;
+  padding: 28px 28px 48px;
 }
 
 /* ------------------------------------------------------------------ */
 /* 3a. NAV                                                             */
 /* ------------------------------------------------------------------ */
 
-.nav-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.nav-brand {
+  grid-row: 1;
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding-left: 28px;
+}
 .brand-logo {
-  height: 34px;
+  height: 38px;
   width: auto;
   display: block;
   object-fit: contain;
@@ -161,65 +178,74 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 .brand-divider {
   width: 1px;
-  height: 30px;
-  background: var(--border);
+  height: 34px;
+  background: var(--border-strong);
 }
-.brand-context { line-height: 1.15; min-width: 0; }
+.brand-context { line-height: 1.1; min-width: 0; }
 .brand-sub {
-  font-size: 10px;
-  color: var(--muted);
-  letter-spacing: 0.10em;
-  text-transform: uppercase;
-  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-dim);
+  font-weight: 300;
 }
 .brand-title {
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: 700;
+  font-size: 18px;
   color: var(--text);
-  letter-spacing: 0.01em;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .nav-tabs {
+  grid-row: 2;
+  grid-column: 1 / -1;
   display: flex;
-  gap: 2px;
-  justify-self: center;
-  align-self: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 28px;
+  background: var(--nav-bar-bg);
+  border-top: 3px solid var(--bv-sky);
 }
 .nav-tab {
   background: transparent;
   border: none;
-  border-bottom: 2px solid transparent;
-  padding: 0 18px;
+  border-bottom: 3px solid transparent;
+  padding: 0 22px;
   height: 100%;
-  margin-bottom: -1px;   /* overlap the nav's own bottom border */
-  color: var(--text-dim);
+  color: #ffffff;
   cursor: pointer;
   font-weight: 500;
-  font-size: 13px;
-  letter-spacing: 0.02em;
-  transition: color 100ms, border-color 100ms;
+  font-size: 16px;
+  letter-spacing: 0.01em;
+  opacity: 0.86;
+  transition: opacity 120ms, border-color 120ms;
 }
-.nav-tab:hover { color: var(--text); }
+.nav-tab:hover { opacity: 1; border-bottom-color: color-mix(in srgb, var(--bv-blue) 55%, transparent); }
+.nav-tab:focus-visible { outline: 2px solid #ffffff; outline-offset: -4px; }
 .nav-tab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
+  opacity: 1;
+  border-bottom-color: var(--bv-blue);
+  font-weight: 700;
 }
 
-.nav-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.nav-right {
+  grid-row: 1;
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-right: 28px;
+}
 
 .demo-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
-  border-radius: var(--radius-sm);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.10em;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-dim);
+  background: var(--bg);
   border: 1px solid var(--border);
 }
 
@@ -227,15 +253,14 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   background: transparent;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  width: 34px; height: 34px;
+  width: 36px; height: 36px;
   display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer;
-  color: var(--text-dim);
+  color: var(--text);
   transition: background 100ms, color 100ms, border-color 100ms;
 }
 .icon-btn:hover {
   background: var(--card-bg-hover);
-  color: var(--text);
   border-color: var(--border-strong);
 }
 .theme-toggle svg { width: 17px; height: 17px; display: block; }
@@ -259,13 +284,13 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   gap: 12px;
 }
 .card-header h3 {
-  font-size: 13px;
+  font-size: 17px;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
   color: var(--text);
 }
 .card-sub {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   margin-top: 2px;
   line-height: 1.4;
@@ -277,7 +302,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   gap: 6px;
   padding: 3px 9px;
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -394,42 +419,44 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 /* 5. PAGES                                                            */
 /* ------------------------------------------------------------------ */
 
-/* Page header (shared). Bidvest use a short accent underline beneath
- * section titles rather than a full border. The ::after gives us that
- * "Our / Vision ────" motif from the parent brand's website. */
+/* Page header (shared): the bidvest.co.za section heading -- a light
+ * first line, a bold second line, and a short rule trailing the bold
+ * word ("Our / Vision ----"). */
 .page-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
-  margin-bottom: 24px;
-  padding-bottom: 4px;
+  margin-bottom: 26px;
 }
 .page-sub {
   color: var(--muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 400;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  margin: 0;
   color: var(--text);
-  margin-top: 6px;
-  position: relative;
-  padding-bottom: 12px;
+  line-height: 1.05;
 }
-.page-title::after {
-  content: "";
+.page-title-light {
   display: block;
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 44px;
-  height: 3px;
-  background: var(--accent);
+  font-size: 30px;
+  font-weight: 300;
+}
+.page-title-bold {
+  display: inline-block;
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+}
+.page-title-bold::after {
+  content: "";
+  display: inline-block;
+  width: 120px;
+  margin-left: 14px;
+  border-bottom: 2px solid var(--heading-rule);
+  vertical-align: 0.2em;
 }
 .page-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .page-controls .control,
@@ -454,7 +481,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .control select:disabled { opacity: 0.55; cursor: not-allowed; }
 .control-label {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 600;
@@ -463,11 +490,11 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 /* --- OVERVIEW: KPI cards --- */
 .kpi-row {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 20px;
 }
-@media (max-width: 1400px) { .kpi-row { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 1100px) { .kpi-row { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 700px)  { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
 
 .kpi-card {
@@ -486,7 +513,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   margin-bottom: 6px;
 }
 .kpi-label {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -494,15 +521,15 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 .kpi-value { display: baseline; }
 .kpi-num {
-  font-size: 28px;
-  font-weight: 600;
+  font-size: 34px;
+  font-weight: 700;
   color: var(--text);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
-.kpi-unit { font-size: 12px; color: var(--muted); margin-left: 6px; font-weight: 500; }
-.kpi-sub { font-size: 12px; color: var(--text-dim); }
-.kpi-trend { font-size: 11px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.kpi-unit { font-size: 15px; color: var(--muted); margin-left: 5px; font-weight: 400; }
+.kpi-sub { font-size: 13px; color: var(--text-dim); }
+.kpi-trend { font-size: 12px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
 .kpi-trend-up::before   { content: "▲ "; color: var(--warn); font-size: 8px; }
 .kpi-trend-down::before { content: "▼ "; color: var(--ok);   font-size: 8px; }
 .kpi-trend-flat::before { content: "· "; color: var(--muted); }
@@ -524,12 +551,11 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   border-bottom: 1px solid var(--border);
 }
 .zone-row:last-child { border-bottom: none; }
-.zone-label { font-weight: 500; font-size: 13px; color: var(--text); }
-.zone-fixture { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.zone-label { font-weight: 600; font-size: 15px; color: var(--text); }
+.zone-fixture { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .zone-bar {
   background: color-mix(in srgb, var(--muted) 20%, transparent);
   height: 6px;
-  border-radius: 2px;
   overflow: hidden;
   width: 100%;
 }
@@ -578,12 +604,12 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .asset-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
 }
 .asset-table thead th {
   text-align: left;
   padding: 10px 16px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   text-transform: uppercase;
@@ -645,7 +671,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   gap: 18px;
 }
 .twin-title {
-  font-size: 16px;
+  font-size: 22px;
   font-weight: 700;
   margin-top: 6px;
   color: var(--text);
@@ -659,9 +685,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   position: absolute;
   left: 0;
   bottom: 0;
-  width: 32px;
+  width: 48px;
   height: 2px;
-  background: var(--accent);
+  background: var(--accent-line);
 }
 .info-block {
   background: var(--card-bg);
@@ -674,7 +700,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   justify-content: space-between;
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 14px;
 }
 .info-row:last-child { border-bottom: none; }
 .info-key { color: var(--muted); }
@@ -682,7 +708,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .info-val code { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent);
                  padding: 1px 5px; border-radius: 3px; }
 .info-note {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   line-height: 1.55;
 }
@@ -694,9 +720,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   pointer-events: auto;
   position: relative;
   display: block;
-  min-width: 192px;
   color: #eef1f7;
-  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   transform: translate(-50%, -100%);
@@ -706,14 +730,15 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 5px;
+  padding: 4px 6px;
   border-radius: var(--radius-sm);
-  background: rgba(11, 13, 18, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(20, 19, 76, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-top: 2px solid var(--bv-blue);
   color: #eef1f7;
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
   letter-spacing: 0.01em;
@@ -723,8 +748,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .station-node-summary:hover,
 .station-node-summary:focus-visible,
 .station-node.expanded .station-node-summary {
-  background: rgba(17, 21, 28, 0.97);
-  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(20, 19, 76, 0.98);
+  border-color: rgba(74, 153, 209, 0.75);
   outline: none;
 }
 .station-node-dot {
@@ -747,8 +772,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
 }
 .station-node-name {
-  color: #b5bbc9;
-  font-size: 9px;
+  color: #c5c9e6;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -783,12 +808,10 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   align-items: center;
   gap: 3px;
   padding: 2px 4px;
-  border-radius: 3px;
-  background: rgba(11, 13, 18, 0.92);
+  background: rgba(20, 19, 76, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #eef1f7;
-  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
-  font-size: 8px;
+  font-size: 9px;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   white-space: nowrap;
@@ -822,7 +845,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .station-legend-title {
   margin-bottom: 8px;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -834,7 +857,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   gap: 8px;
   padding: 3px 0;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .station-legend-swatch {
@@ -855,42 +878,29 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
  * the canvas so neither one squeezes the 3D viewport. */
 @media (max-width: 900px) {
   #app {
-    grid-template-rows: 104px minmax(0, 1fr);
+    grid-template-rows: 102px minmax(0, 1fr);
     height: 100dvh;
   }
 
-  #nav {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: 54px 50px;
-    gap: 0 10px;
-    padding: 0 14px;
-  }
+  #nav { grid-template-rows: 56px 46px; }
 
-  .nav-brand {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .brand-logo { height: 27px; max-width: 142px; }
+  .nav-brand { padding-left: 14px; }
+  .brand-logo { height: 28px; max-width: 142px; }
   .brand-divider,
   .brand-context { display: none; }
 
   .nav-tabs {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    width: 100%;
-    justify-self: stretch;
+    gap: 0;
+    padding: 0;
   }
   .nav-tab {
     flex: 1 1 0;
     min-width: 0;
-    padding: 0 8px;
-    font-size: 12px;
+    padding: 0 6px;
+    font-size: 15px;
   }
 
-  .nav-right {
-    grid-column: 2;
-    grid-row: 1;
-  }
+  .nav-right { padding-right: 14px; }
 
   .page-twin {
     grid-template-columns: 1fr;
@@ -919,7 +929,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     gap: 12px;
     margin-bottom: 16px;
   }
-  .page-title { font-size: 20px; }
+  .page-title-light { font-size: 22px; }
+  .page-title-bold { font-size: 28px; }
+  .page-title-bold::after { width: 64px; margin-left: 10px; }
   .page-controls { gap: 6px; }
 
   .notice {
@@ -935,7 +947,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     min-height: 108px;
     padding: 12px;
   }
-  .kpi-num { font-size: 24px; }
+  .kpi-num { font-size: 28px; }
   .kpi-unit { margin-left: 3px; }
 
   .grid-2 {
@@ -1017,10 +1029,37 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 @media (max-width: 380px) {
-  #nav { padding-inline: 10px; }
   .brand-logo { max-width: 128px; }
-  .nav-tab { padding-inline: 4px; font-size: 11px; }
+  .nav-tab { padding-inline: 4px; font-size: 14px; }
   .kpi-card { padding: 10px; }
-  .kpi-label { font-size: 9px; }
-  .kpi-num { font-size: 22px; }
+  .kpi-label { font-size: 11px; }
+  .kpi-num { font-size: 25px; }
 }
+
+/* --- OVERVIEW: camera + hardware status --- */
+.camera-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  margin: 16px 18px 18px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border: 1px solid var(--border);
+}
+.camera-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.camera-frame img[hidden], .camera-empty[hidden] { display: none; }
+.camera-empty {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  font-size: 14px; color: var(--muted);
+}
+.hw-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 16px;
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 14px;
+}
+.hw-list dt { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); }
+.hw-list dd { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; }

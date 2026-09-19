@@ -12,10 +12,10 @@
  *   2. Worlds.create()      -- returns a SimpleWorld; we assign
  *                              scene / camera / renderer
  *   3. components.init()    -- starts the render loop
- *   4. FragmentsManager.init(getWorker())  -- spins up the fragments
- *                              worker before any IFC load
- *   5. IfcLoader.setup({autoSetWasm:true}) then .load(bytes,...)
- *      -- the result's .object is a THREE.Object3D added to the scene
+ *   4. FragmentsManager.init(workerUrl)  -- spins up the fragments
+ *                              worker before the model load
+ *   5. fragments.core.load(fragBytes) -- the .frag is converted from the
+ *      IFC at build time; the result's .object is added to the scene
  *
  * On top of the WebGL canvas we run a CSS2DRenderer for HTML labels
  * attached to markers (see markers.ts). Both renderers share the
@@ -52,7 +52,10 @@ export interface LoadedIfc {
   model: FRAGS.FragmentsModel;
 }
 
-const IFC_URL = "/electronicslab.ifc";
+// Converted from model/electronicslab.ifc ahead of time by
+// scripts/convert-ifc.mjs -- the same importer IfcLoader would run here,
+// minus the 6 MB download and several seconds of in-browser parsing.
+const FRAG_URL = "/electronicslab.frag";
 const FRAGMENTS_WORKER_URL = "/fragments-worker.mjs";
 
 // Phones generally have less GPU memory and very high device-pixel ratios.
@@ -169,42 +172,31 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // Fragments defaults to graphicsQuality=0 and may replace or completely
   // cull small representations. That is useful for city-scale models, but
   // this lab is made up of many small parts: bench legs, instrument knobs,
-  // sockets and buttons. Keep the import at the engine's highest quality.
-  // The value is copied onto the model when IfcLoader.load() runs, so it
-  // must be configured before the load below.
+  // sockets and buttons. Keep the engine's highest quality. The value is
+  // copied onto the model at load time, so it must be set before the load.
   fragments.core.settings.graphicsQuality = 1;
+  // IfcLoader.load(bytes, true) sets this; keep the same framing.
+  fragments.core.settings.autoCoordinate = true;
 
-  const ifcLoader = handles.components.get(OBC.IfcLoader);
-  // Use the WASM that ships in our node_modules instead of the CDN.
-  // autoSetWasm pulled a version-mismatched WASM that crashed with
-  // "import object field 'a' is not an Object"; the locally-served
-  // copy (via the vite.config.ts middleware) matches the installed
-  // web-ifc JS glue exactly.
-  await ifcLoader.setup({
-    autoSetWasm: false,
-    wasm: { path: "/", absolute: false },
-  });
-
-  let bytes: Uint8Array;
+  let bytes: ArrayBuffer;
   try {
-    const res = await fetch(IFC_URL);
+    const res = await fetch(FRAG_URL);
     if (!res.ok) {
-      console.warn(`No IFC at ${IFC_URL} (HTTP ${res.status}); the viewer ` +
-                   "will render an empty grid. Drop electronicslab.ifc into model/.");
+      console.warn(`No model at ${FRAG_URL} (HTTP ${res.status}); the viewer ` +
+                   "will render an empty scene. Check model/electronicslab.ifc exists.");
       return null;
     }
-    bytes = new Uint8Array(await res.arrayBuffer());
+    bytes = await res.arrayBuffer();
   } catch (err) {
-    console.error("Failed to fetch IFC", err);
+    console.error("Failed to fetch fragments", err);
     return null;
   }
 
-  console.log(`Loaded ${IFC_URL} (${bytes.byteLength} bytes), parsing...`);
   let model;
   try {
-    model = await ifcLoader.load(bytes, true, "electronicslab");
+    model = await fragments.core.load(bytes, { modelId: "electronicslab" });
   } catch (err) {
-    console.error("IfcLoader.load failed:", err);
+    console.error("Fragments load failed:", err);
     return null;
   }
   handles.scene.add(model.object);
@@ -242,24 +234,27 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // loaded, with per-category counts. Handy when a re-export appears
   // to have stripped detail. Compare against what Bonsai / Blender
   // shows and you can tell whether the missing pieces are absent
-  // from the export or just being culled by LOD downstream.
-  try {
-    const cats = await model.getCategories();
-    const counts: Record<string, number> = {};
-    for (const cat of cats) {
-      const items = await model.getItemsOfCategories([
-        new RegExp(`^${cat}$`, "i"),
-      ]);
-      const total = Object.values(items).flat().length;
-      if (total > 0) counts[cat] = total;
+  // from the export or just being culled by LOD downstream. Dev only:
+  // it is one worker round trip per category, ~0.6 s on the load path.
+  if (import.meta.env.DEV) {
+    try {
+      const cats = await model.getCategories();
+      const counts: Record<string, number> = {};
+      for (const cat of cats) {
+        const items = await model.getItemsOfCategories([
+          new RegExp(`^${cat}$`, "i"),
+        ]);
+        const total = Object.values(items).flat().length;
+        if (total > 0) counts[cat] = total;
+      }
+      const summary = Object.entries(counts)
+        .sort(([, a], [, b]) => b - a)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      console.info(`IFC categories present: ${summary}`);
+    } catch (err) {
+      console.warn("Could not enumerate IFC categories:", err);
     }
-    const summary = Object.entries(counts)
-      .sort(([, a], [, b]) => b - a)
-      .map(([k, v]) => `${k}=${v}`)
-      .join(", ");
-    console.info(`IFC categories present: ${summary}`);
-  } catch (err) {
-    console.warn("Could not enumerate IFC categories:", err);
   }
 
   // Shadow cast/receive flags are applied further down, after the
@@ -296,6 +291,10 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
   // small Z offset for depth), then fitToBox to frame the model -- it
   // preserves the current direction and only moves along the view
   // axis to scale.
+  //
+  // Both moves are instant rather than animated: the model is not on
+  // screen yet, so a fly-in shows nothing, and each awaited transition
+  // held up the labels and styling below by about a second.
   if (box && !box.isEmpty()) {
     const centre = new THREE.Vector3();
     const size = new THREE.Vector3();
@@ -307,12 +306,12 @@ export async function loadIfc(handles: ViewerHandles): Promise<LoadedIfc | null>
     await handles.world.camera.controls.setLookAt(
       centre.x, centre.y + span * 1.5, centre.z + span * 0.15,
       centre.x, centre.y, centre.z,
-      true,
+      false,
     );
-    await handles.world.camera.controls.fitToBox(box, true);
+    await handles.world.camera.controls.fitToBox(box, false);
     constrainCameraToModel(handles.world.camera, box);
   } else {
-    await handles.world.camera.controls.fitToSphere(model.object, true);
+    await handles.world.camera.controls.fitToSphere(model.object, false);
   }
 
   // Force a fragments update so the geometry that's now in view

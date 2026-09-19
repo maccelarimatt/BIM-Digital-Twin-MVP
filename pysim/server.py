@@ -1,15 +1,22 @@
 """
 Static-file server for the electronics-lab digital twin frontend.
 
-Serves the built frontend bundle at frontend/dist/ over HTTP, plus a
-tiny /health endpoint so cloud hosts (Render etc.) can probe liveness.
+Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
 
-There is no live simulator in this build. All values on the demo
-dashboard are placeholder data generated in the browser -- see
-frontend/src/data/workstations.ts. The earlier apartment behavioural
-simulator (pysim/model.py, WebSocket tick loop) was removed; when
-real telemetry lands it will come through the MQTT pipeline
-scaffolded under iot/, not through this process.
+  - /health                     tiny liveness probe for cloud hosts
+  - /api/telemetry              live BME280 readings as JSON
+  - /api/camera/snapshot.jpg    still frame from the Pi camera
+
+Hardware is read by pysim/sensors.py and is entirely optional: with no
+sensors attached (a cloud deploy, or a container without device
+access) the endpoints report `available: false` and the dashboard falls
+back to the placeholder data in frontend/src/data/workstations.ts.
+
+Reading hardware requires access to /dev/i2c-N and the libcamera
+stack, so the Pi demo runs this process on the host -- see run.sh
+--no-docker. The remaining workstation/lighting figures are still
+browser-side placeholders; only temperature, pressure, humidity and
+the camera are live.
 
 Usage:
     python pysim/server.py              # dev, port 8000, localhost
@@ -20,14 +27,19 @@ from __future__ import annotations
 
 import argparse
 import functools
+import gzip
 import http.server
+import json
 import logging
 import mimetypes
 import os
 import socketserver
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import sensors
 
 
 logger = logging.getLogger("pysim")
@@ -45,6 +57,7 @@ _MIME_OVERRIDES = {
     ".wasm": "application/wasm",
     ".mjs":  "text/javascript",
     ".ifc":  "application/octet-stream",
+    ".frag": "application/octet-stream",
 }
 for suffix, mtype in _MIME_OVERRIDES.items():
     mimetypes.add_type(mtype, suffix)
@@ -54,14 +67,38 @@ for suffix, mtype in _MIME_OVERRIDES.items():
 # Request handler
 # ---------------------------------------------------------------------------
 
+# Text-like assets worth compressing. The JS bundle and fragments worker
+# shrink roughly 5x, which matters on the Pi's 2.4 GHz hotspot.
+_GZIP_SUFFIXES = {".js", ".mjs", ".css", ".html", ".json", ".svg", ".wasm", ".frag", ".txt"}
+_gzip_cache: dict[str, tuple[str, bytes]] = {}
+_gzip_lock = threading.Lock()
+
+
+def _gzipped(fs_path: str) -> tuple[str, bytes]:
+    """Return (etag, gzip bytes) for a file, recompressing only when it changes."""
+    st = os.stat(fs_path)
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}-gz"'
+    with _gzip_lock:
+        cached = _gzip_cache.get(fs_path)
+        if cached and cached[0] == etag:
+            return cached
+    with open(fs_path, "rb") as fh:
+        body = gzip.compress(fh.read(), compresslevel=6, mtime=0)
+    with _gzip_lock:
+        _gzip_cache[fs_path] = (etag, body)
+    return etag, body
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     """SimpleHTTPRequestHandler with:
       - `/health` -> 200 "ok\n" (cloud health check)
       - deep-link SPA fallback: unknown paths without a file extension
         serve `index.html` so client-side hash routing still works on
         a hard refresh.
-      - no-store cache headers so an IFC re-export is reflected on the
-        next reload (dev friendliness -- CDN can override in prod).
+      - gzip for text-like assets, cached in memory per file version.
+      - caching: Vite's content-hashed /assets/* are immutable; every other
+        file revalidates on each load (cheap 304s), so a model rebuild is
+        still picked up on the next reload; /api/* is never cached.
     """
 
     server_version = "twin-static/1.0"
@@ -71,8 +108,45 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         logger.info("%s - %s", self.address_string(), format % args)
 
     def end_headers(self) -> None:
-        self.send_header("Cache-Control", "no-store")
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/"):
+            policy = "no-store"
+        elif path.startswith("/assets/"):
+            policy = "public, max-age=31536000, immutable"
+        else:
+            policy = "no-cache"
+        self.send_header("Cache-Control", policy)
         super().end_headers()
+
+    def _try_send_gzip(self) -> bool:
+        if "gzip" not in self.headers.get("Accept-Encoding", ""):
+            return False
+        fs_path = self.translate_path(self.path)
+        if Path(fs_path).suffix.lower() not in _GZIP_SUFFIXES or not os.path.isfile(fs_path):
+            return False
+        etag, body = _gzipped(fs_path)
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(http.HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return True
+        self.send_response(http.HTTPStatus.OK)
+        self.send_header("Content-Type", self.guess_type(fs_path))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Vary", "Accept-Encoding")
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
+    def _send_json(self, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(http.HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
@@ -114,6 +188,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             return
 
+        # Live hardware. Both endpoints answer 200 with an availability
+        # flag rather than an error status when no sensor is attached,
+        # because "no hardware" is a supported deployment, not a fault.
+        if path == "/api/telemetry":
+            self._send_json(sensors.telemetry())
+            return
+
+        if path == "/api/camera/snapshot.jpg":
+            try:
+                frame = sensors.camera_snapshot()
+            except Exception as exc:
+                logger.warning("Camera snapshot failed: %s", exc)
+                self.send_error(http.HTTPStatus.SERVICE_UNAVAILABLE, "camera unavailable")
+                return
+            self.send_response(http.HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(frame)))
+            self.end_headers()
+            self.wfile.write(frame)
+            return
+
         # /health -- tiny liveness probe.
         if path == "/health":
             body = b"ok\n"
@@ -133,6 +228,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 and "." not in path.rsplit("/", 1)[-1]):
             self.path = "/index.html"
 
+        if self._try_send_gzip():
+            return
         super().do_GET()
 
 
@@ -193,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
             httpd.serve_forever()
         except KeyboardInterrupt:
             logger.info("Shutting down")
+        finally:
+            sensors.shutdown()
     return 0
 
 

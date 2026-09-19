@@ -1,16 +1,19 @@
 /**
  * Overview page -- analytics dashboard.
  *
- * All numbers here are DUMMY. The workstation list is generated once
- * at module load in data/workstations.ts (deterministic seed), so
- * page refreshes are stable and both this page and Assets stay in
- * sync.
+ * Temperature, pressure, humidity and the camera feed are LIVE when a
+ * BME280 and Pi camera are attached (see pysim/sensors.py); everything
+ * else on this page -- workstation power, luminescence, lighting zones
+ * -- is still DUMMY, generated once at module load in
+ * data/workstations.ts from a deterministic seed so refreshes are
+ * stable and this page stays in sync with Assets.
  *
- * When the IoT MQTT pipeline lands (see iot/README.md), the entry
- * points for a live-data upgrade are:
- *   - installKpis                subscribe to real snapshot deltas
+ * The live and placeholder sources are deliberately never mixed: a
+ * card shows real values or clearly-labelled placeholders, never real
+ * points spliced onto invented history.
+ *
+ * Remaining entry points for a live-data upgrade:
  *   - installPowerChart          rebind to a live workstation stream
- *   - installTemperatureChart    add live temperature series
  *   - installLuminescenceChart   add live lux series
  */
 
@@ -36,11 +39,21 @@ import {
   WORKSTATIONS,
 } from "../data/workstations";
 
+import {
+  type Telemetry,
+  latestTelemetry,
+  onTelemetry,
+  recordTemperature,
+  temperatureHistory,
+} from "../telemetry";
+
 Chart.register(
   BarController, BarElement, CategoryScale,
   LineController, LineElement, LinearScale,
   PointElement, Filler, Legend, Tooltip,
 );
+Chart.defaults.font.family = getComputedStyle(document.documentElement).fontFamily;
+Chart.defaults.font.size = 12;
 
 // ---------------------------------------------------------------------
 // KPI cards
@@ -59,14 +72,42 @@ interface Kpi {
   trendDir?: "up" | "down" | "flat";
 }
 
-function buildKpis(): Kpi[] {
+function temperatureStatus(c: number): KpiStatus {
+  if (c < 16 || c > 30) return "critical";
+  if (c < 18 || c > 27) return "warning";
+  return "normal";
+}
+
+function clockOf(iso: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  return Number.isNaN(d.getTime()) ? "--:--:--" : d.toLocaleTimeString([], { hour12: false });
+}
+
+// Rendered in both states so the grid does not reflow when hardware
+// appears or drops out mid-session.
+function sensorKpis(t: Telemetry): Kpi[] {
+  const bme = t.sensors.bme280;
+  const live = bme.available;
+  const sub = live ? `${bme.chip} · ${bme.address} · live` : "Awaiting sensor";
+  const trend = live ? `Updated ${clockOf(t.ts)}` : "";
+  const card = (key: string, label: string, v: number | undefined, unit: string, dp: number,
+                status: KpiStatus = "normal"): Kpi => ({
+    key, label, unit, sub, trend, trendDir: "flat",
+    value: live && v !== undefined ? v.toFixed(dp) : "—",
+    status: live && v !== undefined ? status : "normal",
+  });
+  return [
+    card("temp", "Ambient temperature", bme.temperature_c, "°C", 1,
+         bme.temperature_c !== undefined ? temperatureStatus(bme.temperature_c) : "normal"),
+    card("pressure", "Barometric pressure", bme.pressure_hpa, "hPa", 1),
+    card("humidity", "Relative humidity", bme.humidity_percent, "%", 1),
+  ];
+}
+
+function buildKpis(t: Telemetry): Kpi[] {
   const kW = (TOTAL_POWER_W / 1000).toFixed(2);
   return [
-    {
-      key: "temp", label: "Ambient temperature", value: "22.8", unit: "°C",
-      status: "normal", sub: "Lab hall · sensor mean",
-      trend: "-0.4% vs last hour", trendDir: "down",
-    },
+    ...sensorKpis(t),
     {
       key: "power", label: "Total power draw", value: kW, unit: "kW",
       status: TOTAL_POWER_W > 16000 ? "warning" : "normal",
@@ -164,8 +205,10 @@ export function mountOverviewPage(root: HTMLElement): void {
     <div class="page-inner">
       <div class="page-header">
         <div>
-          <div class="page-sub">Analytics dashboard</div>
-          <h2 class="page-title">Electronics Lab overview</h2>
+          <h2 class="page-title">
+            <span class="page-title-light">Electronics Lab</span>
+            <span class="page-title-bold">Overview</span>
+          </h2>
         </div>
         <div class="page-controls">
           <span class="pill pill-ok">All systems operational</span>
@@ -187,9 +230,9 @@ export function mountOverviewPage(root: HTMLElement): void {
           <header class="card-header">
             <div>
               <h3>Lab hall temperature</h3>
-              <div class="card-sub">Sensor-array mean · last 8 hours</div>
+              <div class="card-sub" id="temp-chart-sub">Placeholder data · last 8 hours</div>
             </div>
-            <span class="pill pill-ok">Normal</span>
+            <span class="pill pill-neutral" id="temp-chart-pill">Placeholder</span>
           </header>
           <div class="chart-body"><canvas id="chart-temp"></canvas></div>
         </section>
@@ -228,6 +271,32 @@ export function mountOverviewPage(root: HTMLElement): void {
           <div id="lighting-zones" class="zone-list"></div>
         </section>
       </div>
+
+      <div class="grid-2">
+        <section class="card">
+          <header class="card-header">
+            <div>
+              <h3>Lab camera</h3>
+              <div class="card-sub" id="camera-sub">Raspberry Pi camera · stills</div>
+            </div>
+            <span class="pill pill-neutral" id="camera-pill">Offline</span>
+          </header>
+          <div class="camera-frame">
+            <img id="camera-img" alt="Live still from the lab camera" hidden>
+            <div class="camera-empty" id="camera-empty">No camera connected</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <header class="card-header">
+            <div>
+              <h3>Hardware status</h3>
+              <div class="card-sub">Sensors attached to the host</div>
+            </div>
+          </header>
+          <dl class="hw-list" id="hw-list"></dl>
+        </section>
+      </div>
     </div>
   `;
 
@@ -236,11 +305,27 @@ export function mountOverviewPage(root: HTMLElement): void {
   installPowerChart(root);
   installLuminescenceChart(root);
   installLightingControl(root);
+  installCamera(root);
+
+  // Canvas text is rasterised with whatever font is ready at draw time,
+  // so charts drawn before Roboto Condensed arrives keep the fallback.
+  void document.fonts.ready.then(() => {
+    for (const chart of CHART_INSTANCES.values()) chart.update("none");
+  });
+
+  onTelemetry((t) => {
+    const bme = t.sensors.bme280;
+    if (bme.available && bme.temperature_c !== undefined) recordTemperature(bme.temperature_c);
+    installKpis(root);
+    refreshTemperatureChart(root, t);
+    refreshCamera(root, t);
+    refreshHardwareList(root, t);
+  });
 }
 
 function installKpis(root: HTMLElement): void {
   const row = root.querySelector<HTMLElement>("#kpi-row")!;
-  row.innerHTML = buildKpis().map((k) => `
+  row.innerHTML = buildKpis(latestTelemetry()).map((k) => `
     <article class="kpi-card kpi-${k.status}">
       <header class="kpi-header">
         <div class="kpi-label">${k.label}</div>
@@ -278,6 +363,110 @@ function installTemperatureChart(root: HTMLElement): void {
     options: sharedChartOptions({ yUnit: "°C" }),
   });
   CHART_INSTANCES.set("temp", chart);
+}
+
+let tempChartLive = false;
+
+function refreshTemperatureChart(root: HTMLElement, t: Telemetry): void {
+  const chart = CHART_INSTANCES.get("temp");
+  if (!chart) return;
+  const live = t.sensors.bme280.available;
+  if (!live && !tempChartLive) return;
+
+  const { labels, values } = live ? temperatureHistory() : dummyTemperatureSeries();
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = values;
+  chart.data.datasets[0].label = live ? "BME280" : "Ambient";
+  chart.update("none");
+  tempChartLive = live;
+
+  const pill = root.querySelector<HTMLElement>("#temp-chart-pill")!;
+  const sub = root.querySelector<HTMLElement>("#temp-chart-sub")!;
+  pill.className = `pill ${live ? "pill-ok" : "pill-neutral"}`;
+  pill.textContent = live ? "Live" : "Placeholder";
+  sub.textContent = live
+    ? `BME280 · ${values.length} reading${values.length === 1 ? "" : "s"} since page load`
+    : "Placeholder data · last 8 hours";
+}
+
+// ---------------------------------------------------------------------
+// Camera + hardware status
+// ---------------------------------------------------------------------
+
+const CAMERA_REFRESH_MS = 1000;
+let cameraLive = false;
+let cameraTimer: number | undefined;
+let requestFrame: () => void = () => {};
+
+function installCamera(root: HTMLElement): void {
+  const img = root.querySelector<HTMLImageElement>("#camera-img")!;
+  const empty = root.querySelector<HTMLElement>("#camera-empty")!;
+
+  const schedule = (ms: number) => {
+    window.clearTimeout(cameraTimer);
+    cameraTimer = window.setTimeout(requestFrame, ms);
+  };
+
+  // Each frame is requested only after the previous one settles, so a
+  // slow link never builds a queue of in-flight snapshots.
+  requestFrame = () => {
+    if (!cameraLive) return;
+    if (document.hidden || root.offsetParent === null) {
+      schedule(CAMERA_REFRESH_MS);
+      return;
+    }
+    img.src = `/api/camera/snapshot.jpg?t=${Date.now()}`;
+  };
+
+  img.addEventListener("load", () => {
+    img.hidden = false;
+    empty.hidden = true;
+    schedule(CAMERA_REFRESH_MS);
+  });
+  img.addEventListener("error", () => schedule(CAMERA_REFRESH_MS * 3));
+}
+
+function refreshCamera(root: HTMLElement, t: Telemetry): void {
+  const cam = t.sensors.camera;
+  const pill = root.querySelector<HTMLElement>("#camera-pill")!;
+  const sub = root.querySelector<HTMLElement>("#camera-sub")!;
+  pill.className = `pill ${cam.available ? "pill-ok" : "pill-neutral"}`;
+  pill.textContent = cam.available ? "Live" : "Offline";
+  sub.textContent = cam.available
+    ? `Raspberry Pi camera · ${cam.model ?? "unknown"} · ~1 frame/s`
+    : "Raspberry Pi camera · stills";
+
+  if (cam.available && !cameraLive) {
+    cameraLive = true;
+    requestFrame();
+  } else if (!cam.available && cameraLive) {
+    cameraLive = false;
+    window.clearTimeout(cameraTimer);
+    root.querySelector<HTMLImageElement>("#camera-img")!.hidden = true;
+    root.querySelector<HTMLElement>("#camera-empty")!.hidden = false;
+  }
+}
+
+function refreshHardwareList(root: HTMLElement, t: Telemetry): void {
+  const bme = t.sensors.bme280;
+  const cam = t.sensors.camera;
+  const rows: [string, boolean, string][] = [
+    ["BME280", bme.available,
+      bme.available ? `${bme.chip} at ${bme.address} on I2C bus 1` : bme.error ?? "Not detected"],
+    ["Camera", cam.available,
+      cam.available ? `${cam.model} via picamera2` : cam.error ?? "Not detected"],
+  ];
+  // Error strings come from the server, so build nodes rather than HTML.
+  const list = root.querySelector<HTMLElement>("#hw-list")!;
+  list.replaceChildren(...rows.flatMap(([name, ok, detail]) => {
+    const dt = document.createElement("dt");
+    const dot = document.createElement("span");
+    dot.className = `status-dot status-${ok ? "normal" : "idle"}`;
+    dt.append(dot, name);
+    const dd = document.createElement("dd");
+    dd.textContent = detail;
+    return [dt, dd];
+  }));
 }
 
 function installPowerChart(root: HTMLElement): void {

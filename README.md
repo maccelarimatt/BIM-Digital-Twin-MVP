@@ -60,15 +60,49 @@ are documented in [model/README.md](model/README.md).
 
 The same `id` is the join key for the upcoming IoT pipeline (`iot/`).
 
+## Setup
+
+On a fresh Debian/Raspberry Pi OS machine, install every dependency
+(Node.js, Docker, NetworkManager, frontend npm packages) in one command:
+
+```bash
+./setup.sh
+```
+
+Add `--no-docker` to skip Docker (only needed by `./run.sh`), or
+`--iot` to also set up the `iot/` MQTT pipeline skeleton (Mosquitto +
+a Python venv with its dependencies). Run `./setup.sh --help` for details.
+
 ## Host on a Raspberry Pi (one command)
 
 From the repository root, run:
 
 ```bash
-./run.sh
+./run.sh --no-docker   # live BME280 + Pi camera
+./run.sh               # Docker, placeholder data only
 ```
 
-The script builds the production site in Docker, disconnects the Pi from its
+### Live sensors
+
+With `--no-docker` the server runs directly on the Pi so it can reach the
+hardware, and the Overview page shows live readings:
+
+- **BME280** on I2C bus 1 (address 0x76 or 0x77, auto-detected): temperature,
+  barometric pressure and humidity. Wire VIN to 3.3V (pin 1), GND to pin 6,
+  SDA to pin 3 and SCL to pin 5. A BMP280 also works, without humidity.
+- **Raspberry Pi camera** via picamera2, shown as a still refreshed about once a
+  second.
+
+`./setup.sh` enables I2C and installs picamera2; reboot once afterwards. The
+server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
+sensor that is missing reports `available: false` and its cards show "—", so
+the Docker and Render builds, which cannot reach the hardware, still run
+normally. The workstation power, lighting and luminescence figures are still
+placeholder data.
+
+### Hotspot
+
+The script builds the production site (in Docker unless `--no-docker`), disconnects the Pi from its
 current Wi-Fi, and creates a temporary WPA2 hotspot. On another device, join:
 
 ```text

@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 # Build and serve the digital twin over a temporary Raspberry Pi Wi-Fi hotspot.
+#
+# Usage:
+#   ./run.sh              # build + serve in Docker (no sensor access)
+#   ./run.sh --no-docker  # build + serve on the host, with live BME280 + camera
 
 set -Eeuo pipefail
+
+USE_DOCKER=true
+for arg in "$@"; do
+  case "$arg" in
+    --no-docker) USE_DOCKER=false ;;
+    -h|--help) sed -n '2,6p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
+  esac
+done
 
 readonly REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly IMAGE_NAME="bim-digital-twin-local"
@@ -19,8 +32,13 @@ die() {
   exit 1
 }
 
-command -v docker >/dev/null 2>&1 || die \
-  "Docker is not installed. Install it with: curl -sSL https://get.docker.com | sh"
+if [[ "$USE_DOCKER" == true ]]; then
+  command -v docker >/dev/null 2>&1 || die \
+    "Docker is not installed. Install it with: curl -sSL https://get.docker.com | sh"
+else
+  command -v python3 >/dev/null 2>&1 || die "python3 is required. Run ./setup.sh first."
+  command -v npm >/dev/null 2>&1 || die "Node.js/npm is required. Run ./setup.sh first."
+fi
 command -v nmcli >/dev/null 2>&1 || die \
   "NetworkManager is required to create the Wi-Fi hotspot (nmcli was not found)."
 command -v sudo >/dev/null 2>&1 || die "sudo is required to manage the Wi-Fi hotspot."
@@ -33,9 +51,7 @@ command -v sudo >/dev/null 2>&1 || die "sudo is required to manage the Wi-Fi hot
 sudo -v || die "Administrator access is required to create the Wi-Fi hotspot."
 
 DOCKER=(docker)
-if ! docker info >/dev/null 2>&1; then
-  command -v sudo >/dev/null 2>&1 || die \
-    "Docker is not available to this user. Start Docker or grant this user access to it."
+if [[ "$USE_DOCKER" == true ]] && ! docker info >/dev/null 2>&1; then
   printf 'Docker requires administrator access; sudo may ask for your password.\n'
   sudo docker info >/dev/null || die "Could not connect to the Docker service."
   DOCKER=(sudo docker)
@@ -44,9 +60,14 @@ fi
 container_pid=""
 hotspot_created=false
 portal_config_installed=false
+original_port_start=""
 cleanup() {
   local exit_status=$?
   trap - EXIT INT TERM
+
+  if [[ -n "$original_port_start" ]]; then
+    sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$original_port_start" || true
+  fi
 
   if [[ -n "$container_pid" ]]; then
     printf '\nStopping the digital twin...\n'
@@ -71,7 +92,15 @@ trap cleanup EXIT INT TERM
 cd "$REPO_DIR"
 
 printf 'Building the digital twin (the first build may take a few minutes)...\n'
-"${DOCKER[@]}" build --tag "$IMAGE_NAME" .
+if [[ "$USE_DOCKER" == true ]]; then
+  "${DOCKER[@]}" build --tag "$IMAGE_NAME" .
+else
+  (
+    cd frontend
+    [[ -d node_modules ]] || npm install --no-audit --no-fund
+    npm run build
+  )
+fi
 
 printf '\nCreating the temporary Wi-Fi hotspot...\n'
 sudo install -d -m 0755 /etc/NetworkManager/dnsmasq-shared.d
@@ -115,12 +144,27 @@ fi
 
 printf '\nLeave this command running. Press Ctrl+C to stop the site.\n\n'
 
-"${DOCKER[@]}" run --rm --init \
-  --name "$CONTAINER_NAME" \
-  --restart no \
-  --stop-timeout 10 \
-  --env CAPTIVE_PORTAL_URL=http://10.42.0.1/ \
-  --publish "0.0.0.0:${PORT}:8000" \
-  "$IMAGE_NAME" &
-container_pid=$!
-wait "$container_pid"
+if [[ "$USE_DOCKER" == true ]]; then
+  "${DOCKER[@]}" run --rm --init \
+    --name "$CONTAINER_NAME" \
+    --restart no \
+    --stop-timeout 10 \
+    --env CAPTIVE_PORTAL_URL=http://10.42.0.1/ \
+    --publish "0.0.0.0:${PORT}:8000" \
+    "$IMAGE_NAME" &
+  container_pid=$!
+  wait "$container_pid"
+else
+  # The server runs as this user (not root) so it keeps its i2c/video
+  # group access; lowering the privileged-port floor lets it bind :80.
+  # The original value is restored on exit.
+  current_port_start="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
+  if (( PORT < current_port_start )); then
+    original_port_start="$current_port_start"
+    sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$PORT"
+  fi
+  # Foreground, so Ctrl+C reaches Python directly and it releases the
+  # camera before the EXIT trap tears down the hotspot.
+  CAPTIVE_PORTAL_URL=http://10.42.0.1/ \
+    python3 pysim/server.py --host 0.0.0.0 --port "$PORT"
+fi

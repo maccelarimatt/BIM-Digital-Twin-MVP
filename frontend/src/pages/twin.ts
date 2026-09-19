@@ -37,7 +37,7 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
       </header>
       <section class="info-block">
         <div class="info-row"><span class="info-key">Source</span><span class="info-val"><code>model/electronicslab.ifc</code></span></div>
-        <div class="info-row"><span class="info-key">Loaded via</span><span class="info-val">web-ifc &rarr; fragments</span></div>
+        <div class="info-row"><span class="info-key">Loaded via</span><span class="info-val">Fragments (pre-converted)</span></div>
         <div class="info-row"><span class="info-key">Workstations</span><span class="info-val">90 (dummy)</span></div>
       </section>
       <section class="info-block station-legend" aria-label="Workstation power status legend">
