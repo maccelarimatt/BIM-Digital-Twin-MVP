@@ -1063,3 +1063,74 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 .hw-list dt { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); }
 .hw-list dd { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; }
+
+/* --- SMART PLUGS page --- */
+.page-plugs .page-inner > .card { margin-bottom: 16px; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0 0 0 8px;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
+.plug-table thead th.num { text-align: right; }
+.plug-table .muted { font-size: 12px; margin-top: 2px; }
+
+.plug-setup { padding: 12px 18px 16px; }
+.plug-hint { margin: 0; color: var(--text-dim); font-size: 14px; line-height: 1.55; }
+.plug-hint code, .plug-manual code {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  padding: 1px 5px;
+}
+
+.found-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.found-row:last-child { border-bottom: none; }
+.found-row .found-meta { grid-column: 1 / -1; }
+.found-row .search-input { min-width: 0; width: 100%; }
+.found-row .muted { color: var(--muted); font-weight: 400; margin-left: 6px; }
+@media (max-width: 700px) {
+  .found-row { grid-template-columns: 1fr; }
+}
+
+.job-steps { margin: 0 0 12px; padding: 0; list-style: none; }
+.job-steps:empty { display: none; }
+.job-step {
+  position: relative;
+  padding: 5px 0 5px 22px;
+  font-size: 14px;
+  color: var(--text-dim);
+}
+.job-step::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 10px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.job-step.done::before   { background: var(--ok); }
+.job-step.active::before { background: var(--accent); animation: job-pulse 1s ease-in-out infinite alternate; }
+.job-step.failed         { color: var(--danger); }
+.job-step.failed::before { background: var(--danger); }
+@keyframes job-pulse { from { opacity: 0.35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .job-step.active::before { animation: none; } }
+
+.plug-manual { font-size: 14px; color: var(--text-dim); }
+.plug-manual summary { cursor: pointer; color: var(--accent); }
+.plug-manual ol { padding-left: 20px; line-height: 1.55; }
+.plug-manual .hw-list { padding: 4px 0 0; }
+.phone-steps { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: var(--text-dim); line-height: 1.55; }
+.phone-steps code { background: color-mix(in srgb, var(--text) 8%, transparent); padding: 1px 5px; }

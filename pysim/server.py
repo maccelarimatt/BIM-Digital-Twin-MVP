@@ -6,6 +6,7 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /health                     tiny liveness probe for cloud hosts
   - /api/telemetry              live BME280 readings as JSON
   - /api/camera/snapshot.jpg    still frame from the Pi camera
+  - /api/plugs[...]             Tasmota smart plugs over MQTT (pysim/plugs.py)
 
 Hardware is read by pysim/sensors.py and is entirely optional: with no
 sensors attached (a cloud deploy, or a container without device
@@ -33,12 +34,15 @@ import json
 import logging
 import mimetypes
 import os
+import ipaddress
+import socket
 import socketserver
 import sys
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import plugs
 import sensors
 
 
@@ -87,6 +91,17 @@ def _gzipped(fs_path: str) -> tuple[str, bytes]:
     with _gzip_lock:
         _gzip_cache[fs_path] = (etag, body)
     return etag, body
+
+
+_HOSTNAME = socket.gethostname().split(".")[0].lower()
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -140,9 +155,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
         return True
 
-    def _send_json(self, payload: dict) -> None:
+    def _send_json(self, payload: dict, status: int = http.HTTPStatus.OK) -> None:
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(http.HTTPStatus.OK)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -159,8 +174,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if portal_url:
             request_host = self.headers.get("Host", "").partition(":")[0].lower()
             portal_host = (urlsplit(portal_url).hostname or "").lower()
-            local_hosts = {portal_host, "localhost", "127.0.0.1"}
-            if request_host and request_host not in local_hosts:
+            local_hosts = {portal_host, "localhost", _HOSTNAME, f"{_HOSTNAME}.local"}
+            # IP literals are the Pi itself (hotspot or building Wi-Fi
+            # address); only DNS names hijacked by dnsmasq get redirected.
+            if (request_host and request_host not in local_hosts
+                    and not _is_ip_literal(request_host)):
                 self.send_response(http.HTTPStatus.FOUND)
                 self.send_header("Location", portal_url)
                 self.send_header("Content-Length", "0")
@@ -209,6 +227,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(frame)
             return
 
+        if path == "/api/plugs":
+            self._send_json(plugs.manager.status())
+            return
+
+        if path.startswith("/api/plugs/jobs/"):
+            try:
+                self._send_json(plugs.manager.job(path.rsplit("/", 1)[-1]))
+            except KeyError:
+                self._send_json({"error": "no such job"}, http.HTTPStatus.NOT_FOUND)
+            return
+
         # /health -- tiny liveness probe.
         if path == "/health":
             body = b"ok\n"
@@ -231,6 +260,70 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self._try_send_gzip():
             return
         super().do_GET()
+
+
+    # -- Smart plug actions ---------------------------------------------------
+
+    def _read_json(self) -> dict | None:
+        # Requiring a JSON content type stops a plain cross-site form post
+        # from toggling lab power.
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            return None
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 4096:
+            return None
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _plug_action(self, method: str) -> None:
+        path = self.path.split("?", 1)[0]
+        parts = path.strip("/").split("/")  # ["api", "plugs", ...]
+        if parts[:2] != ["api", "plugs"]:
+            self.send_error(http.HTTPStatus.NOT_FOUND)
+            return
+        body = self._read_json() if method == "POST" else {}
+        if body is None:
+            self._send_json({"error": "expected a JSON body"}, http.HTTPStatus.BAD_REQUEST)
+            return
+        rest = parts[2:]
+        mgr = plugs.manager
+        try:
+            if method == "POST" and rest == ["scan"]:
+                self._send_json(mgr.scan())
+            elif method == "POST" and rest == ["setup"]:
+                job = mgr.start_setup(str(body.get("ssid", "")), str(body.get("name", "")),
+                                      str(body.get("profile", "")))
+                self._send_json({"job": job}, http.HTTPStatus.ACCEPTED)
+            elif method == "POST" and rest == ["configure"]:
+                job = mgr.start_configure(str(body.get("ip", "")), str(body.get("name", "")),
+                                      str(body.get("profile", "")))
+                self._send_json({"job": job}, http.HTTPStatus.ACCEPTED)
+            elif method == "POST" and len(rest) == 2 and rest[1] == "power":
+                mgr.set_power(rest[0], str(body.get("state", "")))
+                self._send_json({"ok": True})
+            elif method == "POST" and len(rest) == 2 and rest[1] == "name":
+                mgr.rename(rest[0], str(body.get("name", "")))
+                self._send_json({"ok": True})
+            elif method == "DELETE" and len(rest) == 1:
+                mgr.forget(rest[0])
+                self._send_json({"ok": True})
+            else:
+                self._send_json({"error": "unknown plug action"}, http.HTTPStatus.NOT_FOUND)
+        except KeyError:
+            self._send_json({"error": "unknown plug"}, http.HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
+        except plugs.SetupError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.CONFLICT)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._plug_action("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._plug_action("DELETE")
 
 
 # ---------------------------------------------------------------------------
@@ -261,12 +354,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_host = "0.0.0.0" if env_port else "localhost"
 
     p = argparse.ArgumentParser(description="Electronics-lab twin static server")
-    p.add_argument("--host", default=default_host)
+    p.add_argument("--host", action="append", default=None,
+                   help="Address to listen on; repeat to listen on several. "
+                        "run.sh passes only the lab-side addresses so the "
+                        "site is never reachable from the building Wi-Fi.")
     p.add_argument("--port", type=int, default=default_port)
     p.add_argument("--static-dir", default=None,
                    help="Override the static-file directory. Defaults to "
                         "frontend/dist/ if present, else pysim/static/.")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    args.host = args.host or [default_host]
+    return args
+
+
+class _Server(socketserver.ThreadingTCPServer):
+    # Must be set before bind(), so it lives on the class.
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,16 +386,22 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     handler_cls = functools.partial(Handler, directory=str(static_dir))
+    plugs.manager.start()
 
-    with socketserver.ThreadingTCPServer((args.host, args.port), handler_cls) as httpd:
-        httpd.allow_reuse_address = True
-        logger.info("Serving %s at http://%s:%d/", static_dir, args.host, args.port)
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            logger.info("Shutting down")
-        finally:
-            sensors.shutdown()
+    servers = [_Server((host, args.port), handler_cls) for host in args.host]
+    for httpd, host in zip(servers, args.host):
+        logger.info("Serving %s at http://%s:%d/", static_dir, host, args.port)
+    for httpd in servers[1:]:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        servers[0].serve_forever()
+    except KeyboardInterrupt:
+        logger.info("Shutting down")
+    finally:
+        for httpd in servers:
+            httpd.server_close()
+        plugs.manager.stop()
+        sensors.shutdown()
     return 0
 
 

@@ -22,6 +22,7 @@ import "./style.css";
 import { mountNav } from "./nav";
 import { mountAssetsPage } from "./pages/assets";
 import { mountOverviewPage, repaintOverviewCharts } from "./pages/overview";
+import { mountPlugsPage } from "./pages/plugs";
 import { mountTwinPage } from "./pages/twin";
 import { onRouteChange, type Route } from "./router";
 import { initTheme } from "./theme";
@@ -43,6 +44,7 @@ app.appendChild(pages);
 const pageRoots: Record<Route, HTMLElement> = {
   overview: makePageRoot("overview"),
   assets:   makePageRoot("assets"),
+  plugs:    makePageRoot("plugs"),
   twin:     makePageRoot("twin"),
 };
 for (const el of Object.values(pageRoots)) pages.appendChild(el);
@@ -70,6 +72,7 @@ onRouteChange(async (route) => {
   try {
     if (route === "overview") mountOverviewPage(root);
     else if (route === "assets") mountAssetsPage(root);
+    else if (route === "plugs") mountPlugsPage(root);
     else if (route === "twin") await mountTwinPage(root);
   } catch (err) {
     console.error(`Failed to mount ${route} page`, err);

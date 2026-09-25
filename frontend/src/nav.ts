@@ -13,6 +13,7 @@ import { readTheme, toggleTheme } from "./theme";
 const TAB_LABELS: Record<Route, string> = {
   overview: "Overview",
   assets: "Assets",
+  plugs: "Smart Plugs",
   twin: "Digital Twin",
 };
 
@@ -45,7 +46,7 @@ export function mountNav(container: HTMLElement): void {
       `).join("")}
     </nav>
     <div class="nav-right">
-      <span class="demo-pill" title="Temperature, pressure, humidity and the camera are live; workstation and lighting values are placeholder data">Partly demo data</span>
+      <span class="demo-pill" title="Temperature, pressure, humidity, the camera and smart plugs are live; workstation and lighting values are placeholder data">Partly demo data</span>
       <button class="icon-btn theme-toggle" id="theme-toggle" title="Toggle light or dark theme" aria-label="Toggle theme">
         <span class="theme-icon" aria-hidden="true">${themeIcon()}</span>
       </button>

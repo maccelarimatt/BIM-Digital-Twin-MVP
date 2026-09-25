@@ -78,8 +78,9 @@ a Python venv with its dependencies). Run `./setup.sh --help` for details.
 From the repository root, run:
 
 ```bash
-./run.sh --no-docker   # live BME280 + Pi camera
+./run.sh --no-docker   # live BME280, Pi camera and smart plugs
 ./run.sh               # Docker, placeholder data only
+./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
 ```
 
 ### Live sensors
@@ -102,11 +103,23 @@ placeholder data.
 
 ### Hotspot
 
-The script builds the production site (in Docker unless `--no-docker`), disconnects the Pi from its
-current Wi-Fi, and creates a temporary WPA2 hotspot. On another device, join:
+The script builds the production site (in Docker unless `--no-docker`) and
+creates a temporary WPA2 hotspot **alongside** the Pi's current Wi-Fi, which
+stays connected purely so the Pi's operator keeps internet access. The twin
+system never uses that network: the web server and broker listen only on the
+hotspot address and loopback, and an nftables table (`bidvest_twin_isolation`,
+added by `hotspot/radio.sh`) drops all forwarding between the hotspot and any
+other interface, so hotspot clients and plugs get no route to the building
+network or the internet. This hotspot stands in for the planned dedicated
+access point that will connect to the Pi through a switch. The Pi's Wi-Fi chip can only
+run a client and an access point together on one channel, and the plugs are
+2.4 GHz-only, so if the Pi is on a 5 GHz network it first moves to the same
+network's 2.4 GHz access point. This is one brief reconnect at startup; the saved
+profile's band setting is restored on exit. The radio work lives in
+`hotspot/radio.sh`. On another device, join:
 
 ```text
-Wi-Fi:    Bidvest Smart Solutions Twin Lab
+Wi-Fi:    BidvestTwinLab
 Password: BidvestTwin
 ```
 
@@ -131,6 +144,40 @@ PORT=8080 HOTSPOT_SSID="Twin Lab" HOTSPOT_PASSWORD="choose-a-password" ./run.sh
 Stopping the script removes the temporary hotspot and allows NetworkManager to
 reconnect to its usual saved network. The hotspot profile has autostart disabled
 and is also removed during cleanup, so it cannot start when the Pi boots.
+
+### Smart plugs (Tasmota)
+
+With `--no-docker`, `run.sh` also starts a mosquitto broker that is reachable
+only on the hotspot (`hotspot/mosquitto.conf`), and the **Smart Plugs** tab
+shows every Tasmota plug connected to it: on/off control, live load, voltage,
+current, energy used today and Wi-Fi signal. `./setup.sh` installs mosquitto,
+`python3-paho-mqtt` and `iw`.
+
+To add a plug:
+
+1. Plug it in and switch it on. A factory-fresh or reset plug opens an open
+   setup network called `tasmota-XXXXXX-NNNN`.
+2. On the Smart Plugs tab press **Scan for plugs**, give the plug a name and
+   press **Connect & initialise**.
+3. The Pi's Wi-Fi chip works on one channel at a time and the plug's setup
+   network sits on its own channel, so for about a minute the Pi pauses the
+   hotspot, **leaves the building Wi-Fi**, reloads the Wi-Fi driver (the
+   firmware cannot otherwise leave hotspot mode) and joins the plug's
+   network on `wlan0`. It sends the hotspot credentials, broker address
+   (`10.42.0.1:1883`), name and a 10 s telemetry period, then reconnects the
+   building Wi-Fi, restarts the hotspot and waits for the plug to report over
+   MQTT. This only happens when you add a plug, never at startup.
+   Disconnect any phone from the plug's network first: its setup network
+   serves one client at a time.
+
+If the automatic join fails on your hardware, use the manual fallback shown
+on the page: join the plug's network from a phone, open `http://192.168.4.1`
+and enter the hotspot credentials. After that, **Scan for plugs** lists the
+plug as waiting on the hotspot and **Initialise** sets up its MQTT.
+
+The server calls `hotspot/radio.sh` through `sudo -n`, relying on the sudo
+session `run.sh` keeps alive. Plug control is only exposed through the web
+app, which has no login, so anyone on the hotspot can switch the plugs.
 
 ## Local development
 
