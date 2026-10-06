@@ -136,7 +136,7 @@ if [[ "$needs_reboot" == true ]]; then
   printf 'Reboot now (sudo reboot) so I2C is enabled for the BME280.\n'
 fi
 printf 'Host the demo on this Pi with live sensors and smart plugs:   ./run.sh --no-docker\n'
-printf 'Host the demo in Docker (placeholder data):   ./run.sh\n'
+printf 'Host the demo in Docker (no hardware access):   ./run.sh\n'
 printf 'Or develop locally:\n'
 printf '  python3 pysim/server.py           # terminal 1\n'
 printf '  cd frontend && npm run dev        # terminal 2\n'

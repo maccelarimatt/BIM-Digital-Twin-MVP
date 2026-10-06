@@ -17,8 +17,9 @@ Earlier revisions of this project shipped an apartment behavioural
 simulator (`model.py`) alongside a WebSocket that streamed live state
 to the frontend. That has been removed: the model and the domain have
 shifted to the electronics lab, and there is no live simulator in
-this build. All dashboard values on the frontend are placeholder data
-generated in the browser (`frontend/src/data/workstations.ts`).
+this build. Live values come from the host's sensors (`sensors.py`) and
+the smart plugs allocated to workstations (`plugs.py`); anything without
+a source is shown as having no data.
 
 When real telemetry lands, the intended path is the MQTT pipeline
 scaffolded under `iot/` — not a Python WebSocket in this process.

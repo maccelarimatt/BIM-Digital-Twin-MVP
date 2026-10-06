@@ -7,17 +7,17 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/telemetry              live BME280 readings as JSON
   - /api/camera/snapshot.jpg    still frame from the Pi camera
   - /api/plugs[...]             Tasmota smart plugs over MQTT (pysim/plugs.py)
+  - /api/assistant[/chat]       help chatbot via a hosted model (pysim/assistant.py)
 
 Hardware is read by pysim/sensors.py and is entirely optional: with no
 sensors attached (a cloud deploy, or a container without device
-access) the endpoints report `available: false` and the dashboard falls
-back to the placeholder data in frontend/src/data/workstations.ts.
+access) the endpoints report `available: false` and the dashboard says
+so rather than showing invented values.
 
 Reading hardware requires access to /dev/i2c-N and the libcamera
 stack, so the Pi demo runs this process on the host -- see run.sh
---no-docker. The remaining workstation/lighting figures are still
-browser-side placeholders; only temperature, pressure, humidity and
-the camera are live.
+--no-docker. Workstation power comes from the smart plug allocated to
+each station.
 
 Usage:
     python pysim/server.py              # dev, port 8000, localhost
@@ -42,6 +42,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import assistant
 import plugs
 import sensors
 
@@ -231,6 +232,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._send_json(plugs.manager.status())
             return
 
+        if path == "/api/assistant":
+            self._send_json(assistant.status())
+            return
+
         if path.startswith("/api/plugs/jobs/"):
             try:
                 self._send_json(plugs.manager.job(path.rsplit("/", 1)[-1]))
@@ -264,13 +269,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     # -- Smart plug actions ---------------------------------------------------
 
-    def _read_json(self) -> dict | None:
+    def _read_json(self, max_bytes: int = 4096) -> dict | None:
         # Requiring a JSON content type stops a plain cross-site form post
         # from toggling lab power.
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return None
         length = int(self.headers.get("Content-Length") or 0)
-        if length > 4096:
+        if length > max_bytes:
             return None
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
@@ -307,6 +312,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             elif method == "POST" and len(rest) == 2 and rest[1] == "name":
                 mgr.rename(rest[0], str(body.get("name", "")))
                 self._send_json({"ok": True})
+            elif method == "POST" and len(rest) == 2 and rest[1] == "station":
+                mgr.allocate(rest[0], str(body.get("station", "")))
+                self._send_json({"ok": True})
+            elif method == "POST" and len(rest) == 3 and rest[0] == "stations" and rest[2] == "split":
+                mgr.set_split(rest[1], bool(body.get("split")))
+                self._send_json({"ok": True})
             elif method == "DELETE" and len(rest) == 1:
                 mgr.forget(rest[0])
                 self._send_json({"ok": True})
@@ -319,7 +330,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except plugs.SetupError as exc:
             self._send_json({"error": str(exc)}, http.HTTPStatus.CONFLICT)
 
+    def _assistant_chat(self) -> None:
+        body = self._read_json(max_bytes=64 * 1024)
+        if body is None:
+            self._send_json({"error": "expected a JSON body"}, http.HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            reply = assistant.chat(body.get("messages"), str(body.get("page", "")))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
+        except assistant.AssistantError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.SERVICE_UNAVAILABLE)
+        else:
+            self._send_json({"reply": reply})
+
     def do_POST(self) -> None:  # noqa: N802
+        if self.path.split("?", 1)[0] == "/api/assistant/chat":
+            self._assistant_chat()
+            return
         self._plug_action("POST")
 
     def do_DELETE(self) -> None:  # noqa: N802

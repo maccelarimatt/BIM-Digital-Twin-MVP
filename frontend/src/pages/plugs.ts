@@ -7,40 +7,26 @@
  * about a minute -- a phone browsing over the hotspot loses this page
  * meanwhile, so job polling simply retries until the server is back.
  *
+ * Each initialised plug can be allocated to one lab workstation here, or
+ * to one instrument of a station that is split into its four instruments
+ * (see the twin's station panel or the assets page); the twin, assets and
+ * overview pages read station power from it.
+ *
  * Plug names, topics and errors come from devices or the server, so
  * they are always escaped before reaching innerHTML.
  */
 
-interface Energy {
-  Power?: number;
-  Voltage?: number;
-  Current?: number;
-  Today?: number;
-  Total?: number;
-}
-
-interface Plug {
-  topic: string;
-  name: string;
-  online: boolean;
-  power: string | null;
-  energy: Energy | null;
-  ip: string | null;
-  mac: string | null;
-  signal: number | null;
-  firmware: string | null;
-  last_seen: string | null;
-}
-
-interface PlugStatus {
-  available: boolean;
-  error: string | null;
-  hotspot: { ssid: string | null; password: string | null; address: string };
-  hotspot_up: boolean;
-  automatic_setup: boolean;
-  profiles: { id: string; label: string }[];
-  plugs: Plug[];
-}
+import { COMPONENTS, WORKSTATIONS, targetId, targetLabel } from "../data/workstations";
+import {
+  allocatePlug,
+  api,
+  latestPlugs,
+  onPlugs,
+  plugsStale,
+  refreshPlugs,
+  setPlugPower,
+  type PlugStatus,
+} from "../plugsClient";
 
 interface SetupNetwork { ssid: string; signal: number; id: string; channel: string; }
 interface Unconfigured { ip: string; name: string; topic: string | null; mac: string | null; mqtt_host: string | null; }
@@ -53,14 +39,9 @@ interface Job {
   topic: string | null;
 }
 
-const POLL_MS = 2000;
 const JOB_POLL_MS = 1500;
 
 let mounted = false;
-let latest: PlugStatus | null = null;
-// A failed poll (a phone's Wi-Fi blipping, say) keeps the last good data on
-// screen, marked stale, rather than blanking the table until the next one.
-let stale = false;
 
 export function mountPlugsPage(root: HTMLElement): void {
   if (mounted) return;
@@ -95,7 +76,7 @@ export function mountPlugsPage(root: HTMLElement): void {
           <table class="asset-table plug-table">
             <thead>
               <tr>
-                <th>Status</th><th>Name</th><th>Topic · IP</th><th>Power</th>
+                <th>Status</th><th>Name</th><th>Station</th><th>Topic · IP</th><th>Power</th>
                 <th class="num">Load</th><th class="num">Voltage</th><th class="num">Current</th>
                 <th class="num">Today</th><th class="num">Signal</th><th></th>
               </tr>
@@ -153,37 +134,7 @@ export function mountPlugsPage(root: HTMLElement): void {
   root.querySelector("#plugs-body")!.addEventListener("change", (e) => void onTableChange(e));
   root.querySelector("#plugs-found")!.addEventListener("click", (e) => void onFoundClick(root, e));
 
-  const tick = () => {
-    if (!document.hidden && root.offsetParent !== null) void refresh(root);
-  };
-  void refresh(root);
-  window.setInterval(tick, POLL_MS);
-}
-
-// ---------------------------------------------------------------------
-// Server calls
-// ---------------------------------------------------------------------
-
-async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    cache: "no-store",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
-  return data as T;
-}
-
-async function refresh(root: HTMLElement): Promise<void> {
-  try {
-    latest = await api<PlugStatus>("GET", "/api/plugs");
-    stale = false;
-  } catch {
-    stale = true;
-  }
-  render(root);
+  onPlugs(() => render(root));
 }
 
 // ---------------------------------------------------------------------
@@ -200,8 +151,34 @@ function fmt(v: number | undefined, dp: number, unit: string): string {
   return v === undefined || v === null ? "—" : `${v.toFixed(dp)}<span class="unit">${unit}</span>`;
 }
 
+function stationSelect(s: PlugStatus, topic: string): string {
+  const plugNames = new Map(s.plugs.map((p) => [p.topic, p.name]));
+  const current = Object.keys(s.stations ?? {}).find((id) => s.stations[id] === topic) ?? "";
+  const split = new Set(s.split ?? []);
+  const option = (target: string, label: string) => {
+    const holder = s.stations?.[target];
+    const note = holder && holder !== topic ? ` (replaces ${plugNames.get(holder) ?? holder})` : "";
+    return `<option value="${target}" ${target === current ? "selected" : ""}>${esc(label + note)}</option>`;
+  };
+  // A split station offers its instruments; any other offers the whole
+  // station. Each shows only the targets that count in its current mode.
+  const options = WORKSTATIONS.map((ws) => split.has(ws.id)
+    ? `<optgroup label="${ws.label} (split)">${COMPONENTS.map((c) =>
+        option(targetId(ws.id, c.id), `${ws.label} · ${c.label}`)).join("")}</optgroup>`
+    : option(ws.id, ws.label)).join("");
+  // An allocation kept for a station's other mode is still selectable.
+  const stationId = current.split(":")[0];
+  const inactive = current && split.has(stationId) !== current.includes(":")
+    ? `<option value="${current}" selected>${esc(targetLabel(current))} (inactive: station ${split.has(stationId) ? "is split" : "not split"})</option>`
+    : "";
+  return `<select class="search-input station-select" data-action="station"
+            title="Workstation or instrument this plug powers">
+            <option value="" ${current ? "" : "selected"}>Not allocated</option>${inactive}${options}</select>`;
+}
+
 function render(root: HTMLElement): void {
-  const s = latest;
+  const s = latestPlugs();
+  const stale = plugsStale();
   const broker = root.querySelector<HTMLElement>("#plugs-broker")!;
   const notice = root.querySelector<HTMLElement>("#plugs-notice")!;
   const count = root.querySelector<HTMLElement>("#plugs-count")!;
@@ -230,11 +207,12 @@ function render(root: HTMLElement): void {
     ? `<dt>Wi-Fi</dt><dd>${esc(s.hotspot.ssid)}</dd><dt>Password</dt><dd>${esc(s.hotspot.password)}</dd>`
     : "<dt>Hotspot</dt><dd>Not running</dd>";
 
-  // Leave the table alone while a switch is mid-click so it does not flicker.
-  if (body.contains(document.activeElement) && document.activeElement?.tagName === "INPUT") return;
+  // Leave the table alone while a switch or station picker is in use.
+  const active = document.activeElement;
+  if (active && body.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
 
-  if (!plugs.length) {
-    body.innerHTML = `<tr><td colspan="10" class="empty-cell">No plugs have connected yet. Use <strong>Add a plug</strong> below.</td></tr>`;
+  if (!s || !plugs.length) {
+    body.innerHTML = `<tr><td colspan="11" class="empty-cell">No plugs have connected yet. Use <strong>Add a plug</strong> below.</td></tr>`;
     return;
   }
   body.innerHTML = plugs.map((p) => {
@@ -246,6 +224,7 @@ function render(root: HTMLElement): void {
             <span class="status-text">${p.online ? (on ? "On" : "Off") : "Offline"}</span></td>
         <td><strong>${esc(p.name)}</strong>
             <button class="link-btn" data-action="rename" title="Rename this plug">Rename</button></td>
+        <td>${stationSelect(s, p.topic)}</td>
         <td><code>${esc(p.topic)}</code><div class="muted">${esc(p.ip ?? "—")}</div></td>
         <td><label class="switch" title="${on ? "Switch off" : "Switch on"}">
               <input type="checkbox" data-action="power" ${on ? "checked" : ""} ${p.online ? "" : "disabled"}>
@@ -265,11 +244,23 @@ function render(root: HTMLElement): void {
 // ---------------------------------------------------------------------
 
 async function onTableChange(e: Event): Promise<void> {
-  const input = e.target as HTMLInputElement;
+  const target = e.target as HTMLElement;
+  const topic = target.closest<HTMLElement>("tr")!.dataset.topic!;
+  if (target instanceof HTMLSelectElement && target.dataset.action === "station") {
+    target.disabled = true;
+    try {
+      await allocatePlug(topic, target.value);
+    } catch (err) {
+      alert(`Could not allocate the plug: ${(err as Error).message}`);
+    }
+    target.blur();
+    await refreshPlugs();
+    return;
+  }
+  const input = target as HTMLInputElement;
   if (input.dataset.action !== "power") return;
-  const topic = input.closest<HTMLElement>("tr")!.dataset.topic!;
   try {
-    await api("POST", `/api/plugs/${encodeURIComponent(topic)}/power`, { state: input.checked ? "ON" : "OFF" });
+    await setPlugPower(topic, input.checked);
   } catch (err) {
     input.checked = !input.checked;
     alert(`Could not switch the plug: ${(err as Error).message}`);
@@ -281,7 +272,7 @@ async function onTableClick(e: Event): Promise<void> {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-action]");
   if (!btn) return;
   const topic = btn.closest<HTMLElement>("tr")!.dataset.topic!;
-  const plug = latest?.plugs.find((p) => p.topic === topic);
+  const plug = latestPlugs()?.plugs.find((p) => p.topic === topic);
   try {
     if (btn.dataset.action === "rename") {
       const name = prompt("New name for this plug", plug?.name ?? "");
@@ -306,19 +297,19 @@ async function scan(root: HTMLElement): Promise<void> {
   btn.textContent = "Scanning…";
   try {
     const r = await api<{ setup_networks: SetupNetwork[]; unconfigured: Unconfigured[] }>("POST", "/api/plugs/scan", {});
-    const auto = latest?.automatic_setup ?? false;
+    const auto = latestPlugs()?.automatic_setup ?? false;
     // A long button press wipes the plug's pin map, so restoring the
     // template is the default; it is harmless on a plug that still has it.
     const profileSelect = `
       <select class="search-input" title="Pin template to load onto the plug">
-        ${(latest?.profiles ?? []).map((p, i) =>
+        ${(latestPlugs()?.profiles ?? []).map((p, i) =>
           `<option value="${esc(p.id)}" ${i === 0 ? "selected" : ""}>${esc(p.label)} template</option>`).join("")}
         <option value="">Keep the plug's current template</option>
       </select>`;
     // The Pi 5's Wi-Fi firmware cannot join these plugs' setup networks
     // (status 16), so a phone hands the plug the hotspot details and the Pi
     // finishes over the hotspot. The automatic route stays as a fallback.
-    const hs = latest?.hotspot;
+    const hs = latestPlugs()?.hotspot;
     const setupRows = r.setup_networks.map((n) => `
       <div class="found-row" data-ssid="${esc(n.ssid)}">
         <div class="found-meta">
@@ -415,10 +406,10 @@ async function followJob(root: HTMLElement, id: string): Promise<void> {
       pill.className = `pill ${ok ? "pill-ok" : "pill-crit"}`;
       pill.textContent = ok ? "Done" : "Failed";
       sub.textContent = ok
-        ? `Plug ${job.topic ?? ""} is online and listed above.`
+        ? `Plug ${job.topic ?? ""} is online. Allocate it to a station in the table above.`
         : `Setup failed: ${job.error ?? "unknown error"}`;
       scanBtn.disabled = false;
-      void refresh(root);
+      void refreshPlugs();
       return;
     }
     await new Promise((r) => setTimeout(r, JOB_POLL_MS));

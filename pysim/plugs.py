@@ -20,6 +20,15 @@ Getting a new plug onto that network ("initialising" it) has two stages:
 Both run as background jobs the GUI polls, since stage 1 takes about a
 minute. Everything degrades to `available: false` when paho-mqtt or the
 broker is missing, as in the Docker and Render builds.
+
+Initialised plugs are allocated to lab workstations. By default a
+station is one unit on one plug; a station can instead be split into its
+four instruments (multimeter, oscilloscope, DC power supply, function
+generator), each on its own plug. Allocation targets are therefore either
+"workstation_NN" or "workstation_NN:<component>". Allocations and the set
+of split stations are saved to STATION_PLUGS_FILE so they survive a
+restart. Toggling a station between the two modes keeps the allocations
+of the other mode, so switching back restores them.
 """
 
 from __future__ import annotations
@@ -79,6 +88,15 @@ DEVICE_PROFILES = {
     },
 }
 
+STATION_COUNT = 90
+STATION_RE = re.compile(r"^workstation_(\d{2})$")
+COMPONENTS = ("multimeter", "oscilloscope", "power_supply", "function_generator")
+TARGET_RE = re.compile(r"^(workstation_\d{2})(?::(" + "|".join(COMPONENTS) + r"))?$")
+STATION_PLUGS_FILE = Path(os.environ.get(
+    "STATION_PLUGS_FILE",
+    Path(__file__).resolve().parent.parent / "data" / "station_plugs.json",
+))
+
 TELE_PERIOD_S = 10
 JOIN_TIMEOUT_S = 180
 MQTT_WAIT_S = 90
@@ -114,6 +132,7 @@ class PlugManager:
         self._error: str | None = None
         self._jobs: dict[str, dict] = {}
         self._radio_busy = threading.Lock()
+        self._stations, self._split = self._load_stations()
 
     # ------------------------------------------------------------------
     # MQTT
@@ -254,6 +273,8 @@ class PlugManager:
         with self._lock:
             plugs = sorted((dict(p) for p in self._plugs.values()),
                            key=lambda p: (p["name"] or p["topic"]).lower())
+            stations = dict(self._stations)
+            split = sorted(self._split)
         return {
             "ts": _now(),
             "available": self._connected,
@@ -264,6 +285,8 @@ class PlugManager:
             "automatic_setup": bool(RADIO_HELPER),
             "profiles": [{"id": k, "label": v["label"]} for k, v in DEVICE_PROFILES.items()],
             "plugs": plugs,
+            "stations": stations,
+            "split": split,
         }
 
     def _known(self, topic: str) -> None:
@@ -293,6 +316,96 @@ class PlugManager:
             self._client.publish(f"tele/{topic}/LWT", "", retain=True)
         with self._lock:
             self._plugs.pop(topic, None)
+            if topic in self._stations.values():
+                self._stations = {s: t for s, t in self._stations.items() if t != topic}
+                self._save_stations()
+
+    # ------------------------------------------------------------------
+    # Station allocation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _valid_station(station: str) -> bool:
+        m = STATION_RE.match(station)
+        return bool(m) and 1 <= int(m.group(1)) <= STATION_COUNT
+
+    @classmethod
+    def _valid_target(cls, target: str) -> bool:
+        m = TARGET_RE.match(target)
+        return bool(m) and cls._valid_station(m.group(1))
+
+    def _load_stations(self) -> tuple[dict[str, str], set[str]]:
+        try:
+            data = json.loads(STATION_PLUGS_FILE.read_text("utf-8"))
+        except FileNotFoundError:
+            return {}, set()
+        except (OSError, ValueError) as exc:
+            logger.warning("Ignoring unreadable %s: %s", STATION_PLUGS_FILE, exc)
+            return {}, set()
+        if not isinstance(data, dict):
+            return {}, set()
+        # The original format was a flat {station: topic} map.
+        if "allocations" in data:
+            allocations, split = data["allocations"], data.get("split", [])
+        else:
+            allocations, split = data, []
+        if not isinstance(allocations, dict) or not isinstance(split, list):
+            return {}, set()
+        return (
+            {t: p for t, p in allocations.items()
+             if isinstance(p, str) and self._valid_target(t) and TOPIC_RE.match(p)},
+            {s for s in split if isinstance(s, str) and self._valid_station(s)},
+        )
+
+    def _save_stations(self) -> None:
+        """Write allocations atomically. Caller holds self._lock."""
+        tmp = STATION_PLUGS_FILE.with_suffix(".tmp")
+        data = {"allocations": self._stations, "split": sorted(self._split)}
+        try:
+            STATION_PLUGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data, indent=2, sort_keys=True), "utf-8")
+            os.replace(tmp, STATION_PLUGS_FILE)
+        except OSError as exc:
+            raise SetupError(f"could not save station allocations ({exc})") from exc
+
+    def allocate(self, topic: str, target: str) -> None:
+        """Allocate a plug to a station or one of its components, replacing
+        whichever plug that target had. An empty target unallocates the
+        plug, which works even for a plug that has not reported since the
+        server restarted."""
+        if target:
+            self._known(topic)
+            if not self._valid_target(target):
+                raise ValueError("unknown station or component")
+        elif not TOPIC_RE.match(topic):
+            raise KeyError(topic)
+        with self._lock:
+            stations = {t: p for t, p in self._stations.items() if p != topic}
+            if target:
+                stations[target] = topic
+            previous, self._stations = self._stations, stations
+            try:
+                self._save_stations()
+            except SetupError:
+                self._stations = previous
+                raise
+
+    def set_split(self, station: str, split: bool) -> None:
+        """Treat a station as one unit (the default) or as four components.
+        Allocations for the inactive mode are kept for switching back."""
+        if not self._valid_station(station):
+            raise ValueError("unknown station")
+        with self._lock:
+            previous = set(self._split)
+            if split:
+                self._split.add(station)
+            else:
+                self._split.discard(station)
+            try:
+                self._save_stations()
+            except SetupError:
+                self._split = previous
+                raise
 
     # ------------------------------------------------------------------
     # Discovery

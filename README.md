@@ -79,7 +79,7 @@ From the repository root, run:
 
 ```bash
 ./run.sh --no-docker   # live BME280, Pi camera and smart plugs
-./run.sh               # Docker, placeholder data only
+./run.sh               # Docker, no hardware (pages show "No sensor" / "No data")
 ./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
 ```
 
@@ -98,8 +98,56 @@ hardware, and the Overview page shows live readings:
 server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
 sensor that is missing reports `available: false` and its cards show "—", so
 the Docker and Render builds, which cannot reach the hardware, still run
-normally. The workstation power, lighting and luminescence figures are still
-placeholder data.
+normally. No page shows invented values: there is no light sensor or lighting
+controller yet, so those cards say so.
+
+### Workstation power (smart plugs)
+
+Each of the 90 workstations takes its status and power draw from the smart plug
+allocated to it. Once a plug is initialised, allocate it with the **Station**
+picker on the Smart Plugs page or the **Smart plug** picker on the Assets page
+(one plug per station; picking a station that already has a plug replaces it).
+In the Digital Twin, stations with no plug are grey; allocated stations are
+green (idle or off, under 50 W), yellow (50–300 W) or red (over 300 W, or the
+plug is offline). Allocations are saved to `data/station_plugs.json` (override
+with `STATION_PLUGS_FILE`), so they survive a restart.
+
+By default a station is one unit on one plug. Turning on **Split into
+components** (in the Digital Twin's station panel, or the **Split** switch on
+the Assets page) gives each of its four instruments — multimeter,
+oscilloscope, DC power supply and function generator — its own plug. A split
+station takes the worst status of its instruments and shows one lettered dot
+per instrument on its 3D label. Switching back restores the whole-station plug;
+instrument allocations are kept for next time.
+
+Click a station's label in the Digital Twin (open its table first) or pick it
+from the sidebar to see every reading from its plug(s) — load, voltage,
+current, energy today and in total, Wi-Fi signal and IP address — and to switch
+them on or off, change which plug feeds it, or switch all its instruments at
+once.
+
+### Lab assistant (chatbot)
+
+The **Ask the assistant** button on every page opens a help chat. It answers
+"how is the lab doing?" from a live snapshot of the sensor, camera, smart plugs
+and station allocations, and explains how to use the site. It can only read
+and explain: it cannot switch plugs or change settings.
+
+The model is an open-weight one (Llama by default) on a hosted,
+OpenAI-compatible API. The API key stays on the Pi; browsers never see it. To
+set it up:
+
+1. Create a free key at <https://console.groq.com/keys>.
+2. `cp pysim/assistant.env.example data/assistant.env` and paste the key after
+   `ASSISTANT_API_KEY=`. `data/` is git-ignored.
+3. That's it: the server re-reads the file, so no restart is needed.
+
+The Pi needs internet over its usual Wi-Fi to reach the API; phones on the
+hotspot do not. Requests are capped at 20 a minute across all users to stay
+inside the free quota. To use another provider (OpenRouter, Hugging Face, or a
+local Ollama), change `ASSISTANT_BASE_URL` and `ASSISTANT_MODEL`; examples are
+in `pysim/assistant.env.example`. Settings can also be passed as environment
+variables of the same names.
 
 ### Hotspot
 
