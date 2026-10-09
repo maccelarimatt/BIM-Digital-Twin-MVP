@@ -178,8 +178,9 @@ direct connection does not depend on the university network and normally will
 not provide internet access while connected.
 
 Press `Ctrl+C` to stop it. A normal Raspberry Pi shutdown also stops and removes
-the container cleanly. The container explicitly has no restart policy, so it
-will **not** start when the Pi boots; it only runs after you invoke `./run.sh`.
+the container cleanly. The container explicitly has no restart policy, so on its
+own it will **not** start when the Pi boots; it only runs after you invoke
+`./run.sh`, or at boot once you enable [Start at boot](#start-at-boot).
 Docker is the only prerequisite; Node and Python run inside the image.
 Subsequent builds reuse Docker's cache.
 
@@ -224,8 +225,58 @@ and enter the hotspot credentials. After that, **Scan for plugs** lists the
 plug as waiting on the hotspot and **Initialise** sets up its MQTT.
 
 The server calls `hotspot/radio.sh` through `sudo -n`, relying on the sudo
-session `run.sh` keeps alive. Plug control is only exposed through the web
+session `run.sh` keeps alive (or, under the boot service, a sudoers rule for
+that one script). Plug control is only exposed through the web
 app, which has no login, so anyone on the hotspot can switch the plugs.
+
+### Start at boot
+
+To have the twin start by itself every time the Pi powers on, run once:
+
+```bash
+./autostart.sh enable --now   # --now also starts it straight away
+```
+
+This installs a systemd service, `bidvest-twin`, that runs `./run.sh --no-docker`
+at boot once NetworkManager is up. Pass other `run.sh` options after `enable` to
+change that, e.g. `./autostart.sh enable --no-hotspot`. `PORT`, `HOTSPOT_SSID`,
+`HOTSPOT_PASSWORD`, `WIFI_INTERFACE` and `TWIN_DOMAIN`, if set when you run
+`enable`, are saved into the service. If the Wi-Fi is not ready or the server
+fails, the service tries again every 30 s. The frontend is only rebuilt when
+something under `frontend/` or the IFC model has changed, so boot stays quick.
+If a rebuild fails at boot, the previous build is served.
+
+```bash
+./autostart.sh status             # running? plus the last log lines
+journalctl -u bidvest-twin -f     # follow the live log
+sudo systemctl stop bidvest-twin  # stop until the next boot (start/restart work too)
+./autostart.sh disable            # stop it and remove it from boot
+```
+
+While the service is running, `./run.sh` refuses to start a second copy; stop
+the service first.
+
+**Shutting down.** A normal shutdown (`sudo poweroff`, the desktop's Shutdown
+menu, or a short press of the Raspberry Pi 5's power button; holding it down
+cuts the power instead) stops the service first: the web
+server releases the camera and plug client, then the hotspot and firewall
+table are removed and the Wi-Fi band setting is restored while NetworkManager
+is still running.
+
+**Power cuts.** Pulling the power skips all of that, so nothing the twin
+changes is saved on disk where it could outlive the Pi: the hotspot and
+plug-setup Wi-Fi profiles and the 2.4 GHz pin on your usual Wi-Fi exist only in
+memory, and station allocations are written atomically and flushed to disk
+first. After the power comes back the Pi boots normally and the service starts
+afresh. A sudden power cut can still corrupt any SD card that was mid-write, so
+use a proper shutdown when you can.
+
+The service runs `run.sh` as root, which then runs the build and web server as
+your user, as before. To let the web server set up new plugs without a password
+prompt, `enable` also adds `/etc/sudoers.d/bidvest-twin`, letting your account
+run `hotspot/radio.sh` as root without a password. Anyone who can edit this
+repository's scripts can therefore run commands as root, so keep the repository
+writable only by that account.
 
 ## Local development
 

@@ -105,14 +105,16 @@ band_lock() {
   con="$(client_connection)"
   [[ -n "$con" ]] || { printf 'Wi-Fi client not connected; no band lock needed.\n'; return; }
 
-  # Pin the saved profile even when already on 2.4 GHz: any later reconnect
+  # Pin the profile even when already on 2.4 GHz: any later reconnect
   # (after plug setup, or a roam) would otherwise be free to pick 5 GHz.
+  # --temporary keeps the pin in memory only, so a power cut (which skips
+  # band-restore and wipes $STATE_DIR) cannot leave it saved on disk.
   install -d -m 0755 "$STATE_DIR"
   if [[ ! -f "$STATE_DIR/band-lock" ]]; then
     printf '%s\n%s\n' "$con" "$(nmcli -g 802-11-wireless.band connection show "$con")" \
       > "$STATE_DIR/band-lock"
   fi
-  nmcli connection modify "$con" 802-11-wireless.band bg
+  nmcli connection modify --temporary "$con" 802-11-wireless.band bg
 
   local freq
   freq="$(client_freq)"
@@ -174,7 +176,8 @@ ap_up() {
 
   add_iface "$AP_INTERFACE" __ap "$(derived_mac 0x04)"
   nmcli connection delete "$HOTSPOT_CONNECTION" >/dev/null 2>&1 || true
-  nmcli connection add \
+  # In memory only (save no), so nothing is left on disk after a power cut.
+  nmcli connection add save no \
     type wifi \
     ifname "$AP_INTERFACE" \
     con-name "$HOTSPOT_CONNECTION" \
@@ -240,7 +243,7 @@ join() {
   reset_radio
   nmcli connection delete "$SETUP_CONNECTION" >/dev/null 2>&1 || true
   # never-default + ignore-auto-dns: the setup network has no internet.
-  nmcli connection add \
+  nmcli connection add save no \
     type wifi \
     ifname "$WIFI_INTERFACE" \
     con-name "$SETUP_CONNECTION" \

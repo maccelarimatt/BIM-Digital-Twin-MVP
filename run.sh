@@ -7,6 +7,8 @@
 #   ./run.sh               # build + serve in Docker (no sensor or plug access)
 #   ./run.sh --no-docker   # build + serve on the host: live BME280, camera, smart plugs
 #   ./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
+#
+# To start it automatically at boot, see ./autostart.sh.
 
 set -Eeuo pipefail
 
@@ -16,7 +18,7 @@ for arg in "$@"; do
   case "$arg" in
     --no-docker) USE_DOCKER=false ;;
     --no-hotspot) USE_HOTSPOT=false ;;
-    -h|--help) sed -n '2,9p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
   esac
 done
@@ -36,10 +38,31 @@ readonly PORT="${PORT:-80}"
 readonly PI_HOSTNAME="$(hostname -s)"
 readonly TWIN_DOMAIN="${TWIN_DOMAIN:-${PI_HOSTNAME}.local}"
 
+readonly SERVICE_NAME=bidvest-twin
+
 die() {
   printf 'Error: %s\n' "$*" >&2
   exit 1
 }
+
+# The boot service (./autostart.sh) runs this script as root with TWIN_USER
+# set. Root does the radio and firewall work directly; the build and the web
+# server drop to TWIN_USER so build files stay theirs and the server keeps
+# that user's i2c/video group access.
+service_mode=false
+RUN_AS_USER=()
+if (( EUID == 0 )) && [[ -n "${TWIN_USER:-}" ]]; then
+  id -u "$TWIN_USER" >/dev/null 2>&1 || die "TWIN_USER '$TWIN_USER' does not exist."
+  service_mode=true
+  RUN_AS_USER=(
+    setpriv --reuid="$(id -u "$TWIN_USER")" --regid="$(id -g "$TWIN_USER")" --init-groups
+    env HOME="$(getent passwd "$TWIN_USER" | cut -d: -f6)" USER="$TWIN_USER" LOGNAME="$TWIN_USER"
+  )
+elif command -v systemctl >/dev/null 2>&1 \
+    && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+  die "The digital twin is already running as the $SERVICE_NAME boot service.
+Stop it first with: sudo systemctl stop $SERVICE_NAME"
+fi
 
 if [[ "$USE_DOCKER" == true ]]; then
   command -v docker >/dev/null 2>&1 || die \
@@ -129,17 +152,33 @@ printf 'Building the digital twin (the first build may take a few minutes)...\n'
 if [[ "$USE_DOCKER" == true ]]; then
   "${DOCKER[@]}" build --tag "$IMAGE_NAME" .
 else
-  (
+  # Skip the build when nothing it reads has changed since the last one,
+  # which keeps boot (and service restarts) quick and offline-safe.
+  stale="$(find frontend model/electronicslab.ifc \
+    \( -path frontend/node_modules -o -path frontend/dist \
+       -o -path frontend/public/electronicslab.frag \
+       -o -path frontend/public/fragments-worker.mjs \) -prune \
+    -o -type f -newer frontend/dist/index.html -print -quit 2>/dev/null || echo missing)"
+  if [[ -f frontend/dist/index.html && -z "$stale" ]]; then
+    printf 'Frontend is up to date; skipping the build.\n'
+  elif ! (
     cd frontend
-    [[ -d node_modules ]] || npm install --no-audit --no-fund
-    npm run build
-  )
+    { [[ -d node_modules ]] || "${RUN_AS_USER[@]}" npm install --no-audit --no-fund; } \
+      && "${RUN_AS_USER[@]}" npm run build
+  ); then
+    # Unattended at boot, an older site beats no site at all.
+    [[ "$service_mode" == true && -f frontend/dist/index.html ]] || die "The frontend build failed."
+    printf 'Warning: the frontend build failed; serving the previous build.\n'
+  fi
 fi
 
 # The web server calls the radio helper through `sudo -n` to join a new
-# plug's setup network, so keep this session's sudo ticket fresh.
-( while sleep 60; do sudo -n -v 2>/dev/null || exit 0; done ) &
-sudo_keepalive_pid=$!
+# plug's setup network, so keep this session's sudo ticket fresh. The boot
+# service uses a sudoers rule for the helper instead (./autostart.sh).
+if [[ "$service_mode" == false ]]; then
+  ( while sleep 60; do sudo -n -v 2>/dev/null || exit 0; done ) &
+  sudo_keepalive_pid=$!
+fi
 
 server_env=()
 # Lab-side addresses only; never 0.0.0.0, which would include the building Wi-Fi.
@@ -211,7 +250,12 @@ printf '  On this Pi:      http://localhost%s/\n' "$port_suffix"
 printf '(Not reachable from %s -- that connection is only for this Pi'"'"'s own internet.)\n' \
   "$(nmcli -g GENERAL.CONNECTION device show "$WIFI_INTERFACE" 2>/dev/null || echo 'the building Wi-Fi')"
 
-printf '\nLeave this command running. Press Ctrl+C to stop the site.\n\n'
+if [[ "$service_mode" == true ]]; then
+  printf '\nRunning as the %s boot service. Stop it with: sudo systemctl stop %s\n\n' \
+    "$SERVICE_NAME" "$SERVICE_NAME"
+else
+  printf '\nLeave this command running. Press Ctrl+C to stop the site.\n\n'
+fi
 
 if [[ "$USE_DOCKER" == true ]]; then
   docker_args=()
@@ -240,5 +284,5 @@ else
   # camera before the EXIT trap tears down the hotspot.
   host_args=()
   for address in "${listen_addresses[@]}"; do host_args+=(--host "$address"); done
-  env "${server_env[@]}" python3 pysim/server.py "${host_args[@]}" --port "$PORT"
+  "${RUN_AS_USER[@]}" env "${server_env[@]}" python3 pysim/server.py "${host_args[@]}" --port "$PORT"
 fi

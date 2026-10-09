@@ -363,7 +363,12 @@ class PlugManager:
         data = {"allocations": self._stations, "split": sorted(self._split)}
         try:
             STATION_PLUGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=2, sort_keys=True), "utf-8")
+            with tmp.open("w", encoding="utf-8") as f:
+                f.write(json.dumps(data, indent=2, sort_keys=True))
+                f.flush()
+                # On disk before the rename, so a power cut leaves either
+                # the old file or the new one, never an empty one.
+                os.fsync(f.fileno())
             os.replace(tmp, STATION_PLUGS_FILE)
         except OSError as exc:
             raise SetupError(f"could not save station allocations ({exc})") from exc

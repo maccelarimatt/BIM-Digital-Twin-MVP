@@ -35,6 +35,7 @@ import logging
 import mimetypes
 import os
 import ipaddress
+import signal
 import socket
 import socketserver
 import sys
@@ -401,9 +402,16 @@ class _Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     configure_logging()
+    # systemd (and a Pi shutdown) stops the service with SIGTERM; take the
+    # same clean path as Ctrl+C so the camera and plug client are released.
+    signal.signal(signal.SIGTERM, _interrupt)
 
     static_dir = resolve_static_dir(args.static_dir)
     if not static_dir.is_dir():
