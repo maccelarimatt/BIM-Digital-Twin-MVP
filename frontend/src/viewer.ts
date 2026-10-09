@@ -35,7 +35,7 @@ export interface ViewerHandles {
   world: OBC.SimpleWorld<OBC.SimpleScene, OBC.SimpleCamera, OBC.SimpleRenderer>;
   scene: THREE.Scene;
   css2d: CSS2DRenderer;
-  /** Group under which page-level overlays (station labels, fake
+  /** Group under which page-level overlays (station labels,
    * equipment meshes, etc.) can be added. Kept separate from the IFC
    * model tree so it can be cleared / toggled without walking the
    * fragments model. */

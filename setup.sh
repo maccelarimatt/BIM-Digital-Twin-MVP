@@ -6,7 +6,8 @@
 #   - develop locally:            python pysim/server.py  +  cd frontend && npm run dev
 #
 # Usage:
-#   ./setup.sh              # Node, npm deps, Docker, NetworkManager, I2C + camera
+#   ./setup.sh              # Node, npm deps, Docker, NetworkManager, I2C + camera,
+#                           # mosquitto + paho-mqtt for the smart plugs
 #   ./setup.sh --no-docker  # skip Docker (only needed by ./run.sh)
 #   ./setup.sh --iot        # also set up the iot/ MQTT pipeline skeleton
 #
@@ -25,7 +26,7 @@ for arg in "$@"; do
     --no-docker) install_docker=false ;;
     --iot) install_iot=true ;;
     -h|--help)
-      sed -n '2,13p' "${BASH_SOURCE[0]}"
+      sed -n '2,14p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -93,6 +94,14 @@ if command -v raspi-config >/dev/null 2>&1 && [[ ! -e /dev/i2c-1 ]]; then
   printf '    Enabled I2C. A reboot is required before the sensor appears.\n'
 fi
 
+printf '\n==> Installing smart-plug support (mosquitto broker, paho-mqtt, iw)\n'
+sudo apt-get install -y --no-install-recommends mosquitto python3-paho-mqtt iw
+# run.sh starts its own broker bound to the hotspot, so the packaged
+# service is not needed.
+if command -v systemctl >/dev/null 2>&1; then
+  sudo systemctl disable --now mosquitto >/dev/null 2>&1 || true
+fi
+
 if [[ "$install_docker" == true ]]; then
   printf '\n==> Checking Docker (needed by ./run.sh)\n'
   if command -v docker >/dev/null 2>&1; then
@@ -126,8 +135,8 @@ printf '\n==> Done.\n'
 if [[ "$needs_reboot" == true ]]; then
   printf 'Reboot now (sudo reboot) so I2C is enabled for the BME280.\n'
 fi
-printf 'Host the demo on this Pi with live sensors:   ./run.sh --no-docker\n'
-printf 'Host the demo in Docker (placeholder data):   ./run.sh\n'
+printf 'Host the demo on this Pi with live sensors and smart plugs:   ./run.sh --no-docker\n'
+printf 'Host the demo in Docker (no hardware access):   ./run.sh\n'
 printf 'Or develop locally:\n'
 printf '  python3 pysim/server.py           # terminal 1\n'
 printf '  cd frontend && npm run dev        # terminal 2\n'

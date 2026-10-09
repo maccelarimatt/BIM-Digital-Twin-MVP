@@ -1,0 +1,251 @@
+/**
+ * Lab assistant chat widget.
+ *
+ * A floating button on every page opens a small chat panel. Messages go
+ * to /api/assistant/chat (pysim/assistant.py), which adds a guide to the
+ * site and a live snapshot of the lab before asking a hosted open-weight
+ * model; the API key never reaches the browser. The assistant only reads
+ * and explains: it cannot switch plugs or change settings.
+ *
+ * The conversation lives in memory for this tab only. Replies are model
+ * output, so they are escaped and only a small subset of Markdown (bold,
+ * inline code, lists, paragraphs) is turned into HTML.
+ */
+
+import { api } from "./plugsClient";
+import { currentRoute, type Route } from "./router";
+
+interface AssistantStatus {
+  available: boolean;
+  model: string;
+  provider: string;
+  error: string | null;
+}
+
+interface Message {
+  role: "user" | "assistant";
+  content: string;
+}
+
+const PAGE_NAMES: Record<Route, string> = {
+  overview: "Overview",
+  assets: "Assets",
+  plugs: "Smart Plugs",
+  twin: "Digital Twin",
+};
+
+const SUGGESTIONS = [
+  "How is the lab doing right now?",
+  "Is anything offline or drawing too much power?",
+  "How do I add a new smart plug?",
+  "How do I split a station into its instruments?",
+  "Why is the sensor showing no data?",
+];
+
+/** Turns sent per request; matches MAX_MESSAGES in pysim/assistant.py. */
+const HISTORY_SENT = 12;
+
+export function mountAssistant(host: HTMLElement): void {
+  const history: Message[] = [];
+  let busy = false;
+
+  host.id = "assistant";
+  host.innerHTML = `
+    <button class="assistant-launch" type="button" aria-expanded="false" aria-controls="assistant-panel"
+            aria-label="Ask the lab assistant">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg>
+      <span>Ask the assistant</span>
+    </button>
+    <section class="assistant-panel" id="assistant-panel" role="dialog" aria-label="Lab assistant" hidden>
+      <header class="assistant-head">
+        <div>
+          <strong>Lab assistant</strong>
+          <span class="assistant-sub">Checking…</span>
+        </div>
+        <button class="link-btn" type="button" data-action="clear" title="Start a new conversation">New chat</button>
+        <button class="assistant-close" type="button" data-action="close" aria-label="Close the assistant">×</button>
+      </header>
+      <div class="assistant-log" aria-live="polite"></div>
+      <form class="assistant-form">
+        <textarea rows="1" maxlength="2000" placeholder="Ask a question…"
+                  aria-label="Message the lab assistant"></textarea>
+        <button class="btn btn-primary" type="submit">Send</button>
+      </form>
+    </section>
+  `;
+
+  const launch = host.querySelector<HTMLButtonElement>(".assistant-launch")!;
+  const panel = host.querySelector<HTMLElement>(".assistant-panel")!;
+  const sub = host.querySelector<HTMLElement>(".assistant-sub")!;
+  const log = host.querySelector<HTMLElement>(".assistant-log")!;
+  const form = host.querySelector<HTMLFormElement>(".assistant-form")!;
+  const input = form.querySelector<HTMLTextAreaElement>("textarea")!;
+  const send = form.querySelector<HTMLButtonElement>("button")!;
+
+  const setOpen = (open: boolean) => {
+    panel.hidden = !open;
+    launch.hidden = open;
+    launch.setAttribute("aria-expanded", String(open));
+    if (open) {
+      void refreshStatus();
+      input.focus();
+    } else {
+      launch.focus();
+    }
+  };
+
+  async function refreshStatus(): Promise<void> {
+    try {
+      const s = await api<AssistantStatus>("GET", "/api/assistant");
+      sub.textContent = s.available ? `${s.model} · ${s.provider}` : "Not set up yet";
+      if (!s.available && !history.length) {
+        renderEmpty(s.error ?? "The assistant is not configured.");
+        return;
+      }
+    } catch {
+      sub.textContent = "Unavailable";
+      if (!history.length) {
+        renderEmpty("This server has no assistant. Start the site with ./run.sh --no-docker.");
+        return;
+      }
+    }
+    if (!history.length) renderEmpty(null);
+  }
+
+  function renderEmpty(problem: string | null): void {
+    log.innerHTML = `
+      <div class="assistant-msg assistant-msg-bot">
+        <p>Hi! I can tell you how the lab is doing, using live readings from the
+           sensor and smart plugs, and explain how to do things on this site.</p>
+        ${problem ? `<p class="assistant-problem">${escapeHtml(problem)}</p>` : ""}
+      </div>
+      ${problem ? "" : `<div class="assistant-suggestions">
+        ${SUGGESTIONS.map((q) => `<button class="assistant-chip" type="button">${escapeHtml(q)}</button>`).join("")}
+      </div>`}
+    `;
+  }
+
+  function append(role: Message["role"] | "error" | "pending", text: string): HTMLElement {
+    log.querySelector(".assistant-suggestions")?.remove();
+    const el = document.createElement("div");
+    el.className = `assistant-msg assistant-msg-${role === "user" ? "user" : role === "error" ? "error" : "bot"}`;
+    if (role === "pending") {
+      el.classList.add("assistant-pending");
+      el.innerHTML = `<span></span><span></span><span></span><span class="sr-only">Thinking</span>`;
+    } else {
+      el.innerHTML = role === "assistant" ? renderMarkdown(text) : `<p>${escapeHtml(text)}</p>`;
+    }
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+    return el;
+  }
+
+  async function ask(question: string): Promise<void> {
+    question = question.trim();
+    if (!question || busy) return;
+    busy = true;
+    send.disabled = true;
+    input.value = "";
+    autosize();
+    history.push({ role: "user", content: question });
+    append("user", question);
+    const pending = append("pending", "");
+    try {
+      const { reply } = await api<{ reply: string }>("POST", "/api/assistant/chat", {
+        messages: history.slice(-HISTORY_SENT),
+        page: PAGE_NAMES[currentRoute()],
+      });
+      pending.remove();
+      history.push({ role: "assistant", content: reply });
+      append("assistant", reply);
+    } catch (err) {
+      pending.remove();
+      // Drop the unanswered question so a retry does not send it twice.
+      history.pop();
+      append("error", (err as Error).message);
+    } finally {
+      busy = false;
+      send.disabled = false;
+      input.focus();
+    }
+  }
+
+  function autosize(): void {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+  }
+
+  launch.addEventListener("click", () => setOpen(true));
+  host.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
+    if (action === "close") setOpen(false);
+    if (action === "clear") {
+      history.length = 0;
+      void refreshStatus();
+    }
+    const chip = target.closest<HTMLButtonElement>(".assistant-chip");
+    if (chip) void ask(chip.textContent ?? "");
+  });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void ask(input.value);
+  });
+  input.addEventListener("input", autosize);
+  input.addEventListener("keydown", (e) => {
+    // Enter sends; Shift+Enter adds a line.
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void ask(input.value);
+    }
+  });
+  panel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setOpen(false);
+  });
+}
+
+// ---------------------------------------------------------------------
+// Rendering helpers
+// ---------------------------------------------------------------------
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) =>
+    c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : c === '"' ? "&quot;" : "&#39;");
+}
+
+function inline(text: string): string {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+}
+
+/** Paragraphs, bulleted and numbered lists, bold and inline code. */
+function renderMarkdown(text: string): string {
+  const out: string[] = [];
+  let list: "ul" | "ol" | null = null;
+  const closeList = () => {
+    if (list) out.push(`</${list}>`);
+    list = null;
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const bullet = /^[-*•]\s+(.*)$/.exec(line);
+    const numbered = /^\d+[.)]\s+(.*)$/.exec(line);
+    if (bullet || numbered) {
+      const kind = bullet ? "ul" : "ol";
+      if (list !== kind) {
+        closeList();
+        out.push(`<${kind}>`);
+        list = kind;
+      }
+      out.push(`<li>${inline((bullet ?? numbered)![1])}</li>`);
+    } else if (!line) {
+      closeList();
+    } else {
+      closeList();
+      out.push(`<p>${inline(line.replace(/^#+\s*/, ""))}</p>`);
+    }
+  }
+  closeList();
+  return out.join("");
+}

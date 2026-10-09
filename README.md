@@ -78,8 +78,9 @@ a Python venv with its dependencies). Run `./setup.sh --help` for details.
 From the repository root, run:
 
 ```bash
-./run.sh --no-docker   # live BME280 + Pi camera
-./run.sh               # Docker, placeholder data only
+./run.sh --no-docker   # live BME280, Pi camera and smart plugs
+./run.sh               # Docker, no hardware (pages show "No sensor" / "No data")
+./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
 ```
 
 ### Live sensors
@@ -97,16 +98,76 @@ hardware, and the Overview page shows live readings:
 server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
 sensor that is missing reports `available: false` and its cards show "—", so
 the Docker and Render builds, which cannot reach the hardware, still run
-normally. The workstation power, lighting and luminescence figures are still
-placeholder data.
+normally. No page shows invented values: there is no light sensor or lighting
+controller yet, so those cards say so.
+
+### Workstation power (smart plugs)
+
+Each of the 90 workstations takes its status and power draw from the smart plug
+allocated to it. Once a plug is initialised, allocate it with the **Station**
+picker on the Smart Plugs page or the **Smart plug** picker on the Assets page
+(one plug per station; picking a station that already has a plug replaces it).
+In the Digital Twin, stations with no plug are grey; allocated stations are
+green (idle or off, under 50 W), yellow (50–300 W) or red (over 300 W, or the
+plug is offline). Allocations are saved to `data/station_plugs.json` (override
+with `STATION_PLUGS_FILE`), so they survive a restart.
+
+By default a station is one unit on one plug. Turning on **Split into
+components** (in the Digital Twin's station panel, or the **Split** switch on
+the Assets page) gives each of its four instruments — multimeter,
+oscilloscope, DC power supply and function generator — its own plug. A split
+station takes the worst status of its instruments and shows one lettered dot
+per instrument on its 3D label. Switching back restores the whole-station plug;
+instrument allocations are kept for next time.
+
+Click a station's label in the Digital Twin (open its table first) or pick it
+from the sidebar to see every reading from its plug(s) — load, voltage,
+current, energy today and in total, Wi-Fi signal and IP address — and to switch
+them on or off, change which plug feeds it, or switch all its instruments at
+once.
+
+### Lab assistant (chatbot)
+
+The **Ask the assistant** button on every page opens a help chat. It answers
+"how is the lab doing?" from a live snapshot of the sensor, camera, smart plugs
+and station allocations, and explains how to use the site. It can only read
+and explain: it cannot switch plugs or change settings.
+
+The model is an open-weight one (Qwen by default) on a hosted,
+OpenAI-compatible API. The API key stays on the Pi; browsers never see it. To
+set it up:
+
+1. Create a free key at <https://console.groq.com/keys>.
+2. `cp pysim/assistant.env.example data/assistant.env` and paste the key after
+   `ASSISTANT_API_KEY=`. `data/` is git-ignored.
+3. That's it: the server re-reads the file, so no restart is needed.
+
+The Pi needs internet over its usual Wi-Fi to reach the API; phones on the
+hotspot do not. Requests are capped at 20 a minute across all users to stay
+inside the free quota. To use another provider (OpenRouter, Hugging Face, or a
+local Ollama), change `ASSISTANT_BASE_URL` and `ASSISTANT_MODEL`; examples are
+in `pysim/assistant.env.example`. Settings can also be passed as environment
+variables of the same names.
 
 ### Hotspot
 
-The script builds the production site (in Docker unless `--no-docker`), disconnects the Pi from its
-current Wi-Fi, and creates a temporary WPA2 hotspot. On another device, join:
+The script builds the production site (in Docker unless `--no-docker`) and
+creates a temporary WPA2 hotspot **alongside** the Pi's current Wi-Fi, which
+stays connected purely so the Pi's operator keeps internet access. The twin
+system never uses that network: the web server and broker listen only on the
+hotspot address and loopback, and an nftables table (`bidvest_twin_isolation`,
+added by `hotspot/radio.sh`) drops all forwarding between the hotspot and any
+other interface, so hotspot clients and plugs get no route to the building
+network or the internet. This hotspot stands in for the planned dedicated
+access point that will connect to the Pi through a switch. The Pi's Wi-Fi chip can only
+run a client and an access point together on one channel, and the plugs are
+2.4 GHz-only, so if the Pi is on a 5 GHz network it first moves to the same
+network's 2.4 GHz access point. This is one brief reconnect at startup; the saved
+profile's band setting is restored on exit. The radio work lives in
+`hotspot/radio.sh`. On another device, join:
 
 ```text
-Wi-Fi:    Bidvest Smart Solutions Twin Lab
+Wi-Fi:    BidvestTwinLab
 Password: BidvestTwin
 ```
 
@@ -131,6 +192,40 @@ PORT=8080 HOTSPOT_SSID="Twin Lab" HOTSPOT_PASSWORD="choose-a-password" ./run.sh
 Stopping the script removes the temporary hotspot and allows NetworkManager to
 reconnect to its usual saved network. The hotspot profile has autostart disabled
 and is also removed during cleanup, so it cannot start when the Pi boots.
+
+### Smart plugs (Tasmota)
+
+With `--no-docker`, `run.sh` also starts a mosquitto broker that is reachable
+only on the hotspot (`hotspot/mosquitto.conf`), and the **Smart Plugs** tab
+shows every Tasmota plug connected to it: on/off control, live load, voltage,
+current, energy used today and Wi-Fi signal. `./setup.sh` installs mosquitto,
+`python3-paho-mqtt` and `iw`.
+
+To add a plug:
+
+1. Plug it in and switch it on. A factory-fresh or reset plug opens an open
+   setup network called `tasmota-XXXXXX-NNNN`.
+2. On the Smart Plugs tab press **Scan for plugs**, give the plug a name and
+   press **Connect & initialise**.
+3. The Pi's Wi-Fi chip works on one channel at a time and the plug's setup
+   network sits on its own channel, so for about a minute the Pi pauses the
+   hotspot, **leaves the building Wi-Fi**, reloads the Wi-Fi driver (the
+   firmware cannot otherwise leave hotspot mode) and joins the plug's
+   network on `wlan0`. It sends the hotspot credentials, broker address
+   (`10.42.0.1:1883`), name and a 10 s telemetry period, then reconnects the
+   building Wi-Fi, restarts the hotspot and waits for the plug to report over
+   MQTT. This only happens when you add a plug, never at startup.
+   Disconnect any phone from the plug's network first: its setup network
+   serves one client at a time.
+
+If the automatic join fails on your hardware, use the manual fallback shown
+on the page: join the plug's network from a phone, open `http://192.168.4.1`
+and enter the hotspot credentials. After that, **Scan for plugs** lists the
+plug as waiting on the hotspot and **Initialise** sets up its MQTT.
+
+The server calls `hotspot/radio.sh` through `sudo -n`, relying on the sudo
+session `run.sh` keeps alive. Plug control is only exposed through the web
+app, which has no login, so anyone on the hotspot can switch the plugs.
 
 ## Local development
 

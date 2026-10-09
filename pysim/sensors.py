@@ -331,21 +331,43 @@ class Camera:
 
 _bme: Bme280 | None = None
 _bme_error: str | None = None
+_bme_retry_at = 0.0
+# A sensor that is unplugged, loses power or locks up comes back without a
+# server restart: it is probed again this often while it is missing.
+_BME_RETRY_SECONDS = 15.0
 _camera: Camera | None = None
 _camera_error: str | None = None
 _init_lock = threading.Lock()
 
 
 def _ensure_bme() -> Bme280 | None:
-    global _bme, _bme_error
+    global _bme, _bme_error, _bme_retry_at
     with _init_lock:
-        if _bme is None and _bme_error is None:
+        if _bme is None and time.monotonic() >= _bme_retry_at:
             try:
                 _bme = Bme280()
             except Exception as exc:
+                if _bme_error != str(exc):
+                    logger.warning("BME280 unavailable: %s", exc)
                 _bme_error = str(exc)
-                logger.warning("BME280 unavailable: %s", exc)
+                _bme_retry_at = time.monotonic() + _BME_RETRY_SECONDS
+            else:
+                if _bme_error:
+                    logger.info("BME280 is back")
+                _bme_error = None
         return _bme
+
+
+def _drop_bme(exc: Exception) -> None:
+    """Forget a sensor that stopped answering. A power blip resets its
+    configuration, so it is set up from scratch when it is probed again."""
+    global _bme, _bme_error, _bme_retry_at
+    with _init_lock:
+        if _bme is not None:
+            _bme.close()
+            _bme = None
+        _bme_error = str(exc)
+        _bme_retry_at = time.monotonic() + _BME_RETRY_SECONDS
 
 
 def _ensure_camera() -> Camera | None:
@@ -391,6 +413,7 @@ def telemetry() -> dict[str, Any]:
             reading = bme.read()
         except Exception as exc:
             logger.warning("BME280 read failed: %s", exc)
+            _drop_bme(exc)
             payload["sensors"]["bme280"] = {"available": False, "error": str(exc)}
         else:
             payload["available"] = True

@@ -6,6 +6,13 @@
  * Clicking it reveals six compact labels, each centred over the bounding box
  * of the corresponding appliance rather than inside a dropdown panel. The
  * appliance geometry itself uses the same status colour as its label.
+ *
+ * Status comes from the smart plug allocated to each station and updates
+ * on every plug poll. Stations with no plug allocated are grey. A station
+ * split into its four instruments shows one dot per instrument; the IFC
+ * models each station as a single appliance, so its geometry takes the
+ * worst instrument status. Clicking a station label selects it, which
+ * opens it in the twin's station panel (stationPanel.ts).
  */
 
 import * as THREE from "three";
@@ -14,15 +21,19 @@ import type * as FRAGS from "@thatopen/fragments";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
 import {
+  COMPONENTS,
   STATION_COUNT,
   TABLE_COUNT,
   WORKSTATIONS,
   WORKSTATIONS_PER_TABLE,
-  workstationPowerStatus,
+  formatWatts,
+  stationStates,
+  type StationState,
   type Workstation,
-  type WorkstationPowerStatus,
+  type WorkstationStatus,
 } from "./data/workstations";
 import { filterItemIdsByName } from "./ifcItems";
+import { onPlugs } from "./plugsClient";
 
 const BENCH_CATEGORY_PATTERNS: RegExp[] = [
   /IfcFurniture/i,
@@ -40,6 +51,9 @@ interface BoxedItem {
 }
 
 interface WorkstationMarker {
+  workstation: Workstation;
+  /** IFC item id of the appliance geometry. */
+  itemId: number;
   object: CSS2DObject;
   element: HTMLElement;
 }
@@ -47,12 +61,20 @@ interface WorkstationMarker {
 interface TableOverlay {
   label: HTMLElement;
   button: HTMLButtonElement;
+  anchorMaterial: THREE.MeshBasicMaterial;
   markers: WorkstationMarker[];
 }
 
 export interface StationLayerHost {
   overlayGroup: THREE.Group;
   fragments: FRAGS.FragmentsModels;
+  /** Called when the user clicks a station label. */
+  onSelect?: (stationId: string) => void;
+}
+
+export interface StationLayer {
+  /** Highlight a station and open its table, or clear the highlight. */
+  select(stationId: string | null): void;
 }
 
 // ---------------------------------------------------------------------
@@ -62,7 +84,7 @@ export interface StationLayerHost {
 export async function mountStationLayer(
   host: StationLayerHost,
   model: FRAGS.FragmentsModel,
-): Promise<void> {
+): Promise<StationLayer | null> {
   const [benchItems, workstationItems] = await Promise.all([
     discoverCategoryBoxes(
       model,
@@ -85,7 +107,7 @@ export async function mountStationLayer(
       "stationLayer: table or workstation geometry is missing; " +
         "skipping station overlays.",
     );
-    return;
+    return null;
   }
 
   const sortedTables = spatialSort(benchItems, 1);
@@ -98,18 +120,31 @@ export async function mountStationLayer(
 
   console.info(
     `stationLayer: matched ${n} tables and ${workstationItems.length} ` +
-      "IFC workstation assemblies to the dummy data",
+      "IFC workstation assemblies to the station catalogue",
   );
 
-  await applyWorkstationGeometryColours(
-    host.fragments,
-    model,
-    stationBoxesByTable,
-    workstationGroups,
-    n,
-  );
-
+  const overlays: TableOverlay[] = [];
   let expandedOverlay: TableOverlay | null = null;
+  let selectedMarker: WorkstationMarker | null = null;
+
+  const expand = (overlay: TableOverlay | null) => {
+    if (expandedOverlay && expandedOverlay !== overlay) setTableExpanded(expandedOverlay, false);
+    if (overlay) setTableExpanded(overlay, true);
+    expandedOverlay = overlay;
+  };
+
+  const select = (stationId: string | null) => {
+    selectedMarker?.element.classList.remove("selected");
+    selectedMarker = null;
+    for (const overlay of overlays) {
+      const marker = overlay.markers.find((m) => m.workstation.id === stationId);
+      if (!marker) continue;
+      marker.element.classList.add("selected");
+      selectedMarker = marker;
+      expand(overlay);
+    }
+  };
+
   for (let i = 0; i < n; i++) {
     const overlay = addTableOverlay(
       host,
@@ -123,14 +158,31 @@ export async function mountStationLayer(
       event.preventDefault();
       event.stopPropagation();
 
-      if (expandedOverlay && expandedOverlay !== overlay) {
-        setTableExpanded(expandedOverlay, false);
-      }
       const willExpand = !overlay.label.classList.contains("expanded");
-      setTableExpanded(overlay, willExpand);
-      expandedOverlay = willExpand ? overlay : null;
+      if (willExpand) expand(overlay);
+      else {
+        setTableExpanded(overlay, false);
+        expandedOverlay = null;
+      }
     });
+    for (const marker of overlay.markers) {
+      marker.element.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        select(marker.workstation.id);
+        host.onSelect?.(marker.workstation.id);
+      });
+    }
+    overlays.push(overlay);
   }
+
+  const painter = new GeometryPainter(host.fragments, model);
+  onPlugs((status) => {
+    const byId = new Map(stationStates(status).map((s) => [s.station.id, s]));
+    for (const overlay of overlays) updateTableOverlay(overlay, byId);
+    painter.paint(overlays.flatMap((o) => o.markers), byId);
+  });
+  return { select };
 }
 
 function chunkWorkstations(
@@ -268,49 +320,49 @@ function horizontalDistanceScore(table: THREE.Box3, station: THREE.Box3): number
   return outsideDistance * 1000 + centreDistance;
 }
 
-/** Tint the actual IFC appliance items with the same state as their labels. */
-async function applyWorkstationGeometryColours(
-  fragments: FRAGS.FragmentsModels,
-  model: FRAGS.FragmentsModel,
-  stationItemsByTable: BoxedItem[][],
-  workstationGroups: readonly (readonly Workstation[])[],
-  tableCount: number,
-): Promise<void> {
-  const idsByStatus: Record<WorkstationPowerStatus, number[]> = {
-    idle: [],
-    on: [],
-    issue: [],
-  };
+const STATUSES: readonly WorkstationStatus[] = ["none", "idle", "on", "issue"];
 
-  for (let tableIndex = 0; tableIndex < tableCount; tableIndex++) {
-    const stationItems = stationItemsByTable[tableIndex] ?? [];
-    const workstations = workstationGroups[tableIndex] ?? [];
-    const count = Math.min(stationItems.length, workstations.length);
-    for (let stationIndex = 0; stationIndex < count; stationIndex++) {
-      const status = workstationPowerStatus(workstations[stationIndex].power_w);
-      idsByStatus[status].push(stationItems[stationIndex].id);
-    }
+/**
+ * Tints the IFC appliance items with the same state as their labels.
+ * Only stations whose status changed are repainted, and repaints are
+ * queued so two plug polls never interleave their setColor calls.
+ */
+class GeometryPainter {
+  private readonly fragments: FRAGS.FragmentsModels;
+  private readonly model: FRAGS.FragmentsModel;
+  private readonly painted = new Map<number, WorkstationStatus>();
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(fragments: FRAGS.FragmentsModels, model: FRAGS.FragmentsModel) {
+    this.fragments = fragments;
+    this.model = model;
   }
 
-  const statuses: WorkstationPowerStatus[] = ["idle", "on", "issue"];
-  await Promise.all(statuses.map(async (status) => {
-    const ids = idsByStatus[status];
-    if (ids.length === 0) return;
-    try {
-      await model.setColor(ids, new THREE.Color(statusColor(status)));
-    } catch (err) {
-      console.warn(`stationLayer: failed to colour ${status} workstations`, err);
+  paint(markers: WorkstationMarker[], states: Map<string, StationState>): void {
+    const changed: Record<WorkstationStatus, number[]> = { none: [], idle: [], on: [], issue: [] };
+    for (const marker of markers) {
+      const status = states.get(marker.workstation.id)?.status ?? "none";
+      if (this.painted.get(marker.itemId) === status) continue;
+      this.painted.set(marker.itemId, status);
+      changed[status].push(marker.itemId);
     }
-  }));
+    if (STATUSES.every((status) => changed[status].length === 0)) return;
 
-  // Flush the worker queue now so the colours are visible immediately and
-  // remain attached when Fragments rebuilds a visible LOD.
-  await fragments.update(true);
-  console.info(
-    "stationLayer: coloured IFC workstations " +
-      `(${idsByStatus.idle.length} idle, ${idsByStatus.on.length} on, ` +
-      `${idsByStatus.issue.length} issue)`,
-  );
+    this.queue = this.queue.then(async () => {
+      await Promise.all(STATUSES.map(async (status) => {
+        const ids = changed[status];
+        if (ids.length === 0) return;
+        try {
+          await this.model.setColor(ids, new THREE.Color(statusColor(status)));
+        } catch (err) {
+          console.warn(`stationLayer: failed to colour ${status} workstations`, err);
+        }
+      }));
+      // Flush the worker queue now so the colours are visible immediately and
+      // remain attached when Fragments rebuilds a visible LOD.
+      await this.fragments.update(true);
+    });
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -326,26 +378,14 @@ function addTableOverlay(
 ): TableOverlay {
   const tableCentre = tableItem.box.getCenter(new THREE.Vector3());
   const tableNumber = String(tableIndex + 1).padStart(2, "0");
-  const totalPower = workstations.reduce((sum, ws) => sum + ws.power_w, 0);
-  const statuses = workstations.map((ws) => workstationPowerStatus(ws.power_w));
-  const issueCount = statuses.filter((status) => status === "issue").length;
-  const onCount = statuses.filter((status) => status === "on").length;
-  const overallStatus: WorkstationPowerStatus = issueCount > 0
-    ? "issue"
-    : onCount > 0 ? "on" : "idle";
-  const statusSummary = issueCount > 0
-    ? `${issueCount} issue`
-    : onCount > 0 ? `${onCount} on` : "all idle";
 
-  const anchor = new THREE.Mesh(
-    new THREE.SphereGeometry(0.03, 8, 6),
-    new THREE.MeshBasicMaterial({
-      color: statusColor(overallStatus),
-      depthTest: false,
-      transparent: true,
-      opacity: 0.9,
-    }),
-  );
+  const anchorMaterial = new THREE.MeshBasicMaterial({
+    color: statusColor("none"),
+    depthTest: false,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const anchor = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), anchorMaterial);
   anchor.position.set(
     tableCentre.x,
     tableItem.box.max.y + TABLE_LABEL_HEIGHT,
@@ -355,14 +395,14 @@ function addTableOverlay(
   host.overlayGroup.add(anchor);
 
   const label = document.createElement("div");
-  label.className = `station-node status-${overallStatus}`;
+  label.className = "station-node status-none";
   label.innerHTML = `
     <button class="station-node-summary" type="button" aria-expanded="false"
             aria-label="Show the six workstations at Table ${tableNumber}">
       <span class="station-node-dot" aria-hidden="true"></span>
       <span class="station-node-name">Table ${tableNumber}</span>
-      <span class="station-node-count">${statusSummary}</span>
-      <span class="station-node-power">${formatPower(totalPower)}</span>
+      <span class="station-node-count">no plugs</span>
+      <span class="station-node-power">—</span>
       <svg class="station-node-chevron" viewBox="0 0 12 12" aria-hidden="true">
         <path d="M2.5 4.25 6 7.75l3.5-3.5" />
       </svg>
@@ -384,7 +424,54 @@ function addTableOverlay(
     markers.push(addWorkstationMarker(host, stationItems[i], workstations[i]));
   }
 
-  return { label, button, markers };
+  return { label, button, anchorMaterial, markers };
+}
+
+function updateTableOverlay(overlay: TableOverlay, states: Map<string, StationState>): void {
+  const list = overlay.markers
+    .map((m) => states.get(m.workstation.id))
+    .filter((s): s is StationState => s !== undefined);
+  const count = (status: WorkstationStatus) => list.filter((s) => s.status === status).length;
+  const issue = count("issue");
+  const on = count("on");
+  const idle = count("idle");
+  const overall: WorkstationStatus = issue ? "issue" : on ? "on" : idle ? "idle" : "none";
+  const summary = issue ? `${issue} issue` : on ? `${on} on` : idle ? `${idle} idle` : "no plugs";
+  const readings = list.filter((s) => s.powerW !== null);
+  const total = readings.length ? readings.reduce((sum, s) => sum + (s.powerW ?? 0), 0) : null;
+
+  setStatusClass(overlay.label, overall);
+  overlay.label.querySelector(".station-node-count")!.textContent = summary;
+  overlay.label.querySelector(".station-node-power")!.textContent = formatWatts(total);
+  overlay.anchorMaterial.color.setHex(statusColor(overall));
+
+  for (const marker of overlay.markers) {
+    const state = states.get(marker.workstation.id);
+    const watts = state?.powerW ?? null;
+    const detail = state?.detail ?? "No plug";
+    setStatusClass(marker.element, state?.status ?? "none");
+    marker.element.querySelector(".workstation-node-power")!.textContent =
+      watts === null ? detail : formatWatts(watts);
+    const split = state?.split ?? false;
+    marker.element.classList.toggle("split", split);
+    marker.element.querySelectorAll<HTMLElement>(".workstation-node-part").forEach((dot, i) => {
+      const part = state?.components[i];
+      setStatusClass(dot, part?.status ?? "none");
+      dot.title = `${COMPONENTS[i].label}: ${part?.detail ?? "No plug"}`;
+    });
+    const parts = split && state
+      ? `: ${state.components.map((c) => `${c.component.label} ${c.detail}`).join(", ")}`
+      : "";
+    marker.element.setAttribute(
+      "aria-label",
+      `${marker.workstation.label}, ${detail}${watts === null ? "" : `, ${formatWatts(watts)}`}${parts}. ` +
+        "Open in the station panel",
+    );
+  }
+}
+
+function setStatusClass(element: HTMLElement, status: WorkstationStatus): void {
+  for (const s of STATUSES) element.classList.toggle(`status-${s}`, s === status);
 }
 
 function addWorkstationMarker(
@@ -392,20 +479,23 @@ function addWorkstationMarker(
   stationItem: BoxedItem,
   workstation: Workstation,
 ): WorkstationMarker {
-  const status = workstationPowerStatus(workstation.power_w);
   const centre = stationItem.box.getCenter(new THREE.Vector3());
-  const element = document.createElement("div");
-  element.className = `workstation-node status-${status}`;
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = "workstation-node status-none";
   element.hidden = true;
-  element.setAttribute(
-    "aria-label",
-    `${workstation.label}, ${status}, ${workstation.power_w} watts`,
-  );
+  element.setAttribute("aria-label", `${workstation.label}, No plug. Open in the station panel`);
   element.innerHTML = `
     <span class="workstation-node-dot" aria-hidden="true"></span>
+    <span class="workstation-node-parts" aria-hidden="true">
+      ${COMPONENTS.map((c) => `<span class="workstation-node-part status-none">${c.short[0]}</span>`).join("")}
+    </span>
     <span class="workstation-node-name">${compactStationLabel(workstation.label)}</span>
-    <span class="workstation-node-power">${workstation.power_w}W</span>
+    <span class="workstation-node-power">No plug</span>
   `;
+  for (const eventName of ["pointerdown", "pointerup", "dblclick", "wheel"]) {
+    element.addEventListener(eventName, (event) => event.stopPropagation());
+  }
 
   const object = new CSS2DObject(element);
   object.name = `${workstation.id}-overlay`;
@@ -416,7 +506,7 @@ function addWorkstationMarker(
   );
   object.visible = false;
   host.overlayGroup.add(object);
-  return { object, element };
+  return { workstation, itemId: stationItem.id, object, element };
 }
 
 function setTableExpanded(overlay: TableOverlay, expanded: boolean): void {
@@ -433,15 +523,11 @@ function setTableExpanded(overlay: TableOverlay, expanded: boolean): void {
   }
 }
 
-function statusColor(status: WorkstationPowerStatus): number {
+function statusColor(status: WorkstationStatus): number {
+  if (status === "none") return 0x9ca3af;
   if (status === "idle") return 0x22c55e;
   if (status === "on") return 0xfacc15;
   return 0xef4444;
-}
-
-function formatPower(watts: number): string {
-  if (watts < 1000) return `${watts} W`;
-  return `${(watts / 1000).toFixed(2)} kW`;
 }
 
 function compactStationLabel(label: string): string {

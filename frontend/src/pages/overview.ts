@@ -1,20 +1,12 @@
 /**
  * Overview page -- analytics dashboard.
  *
- * Temperature, pressure, humidity and the camera feed are LIVE when a
- * BME280 and Pi camera are attached (see pysim/sensors.py); everything
- * else on this page -- workstation power, luminescence, lighting zones
- * -- is still DUMMY, generated once at module load in
- * data/workstations.ts from a deterministic seed so refreshes are
- * stable and this page stays in sync with Assets.
- *
- * The live and placeholder sources are deliberately never mixed: a
- * card shows real values or clearly-labelled placeholders, never real
- * points spliced onto invented history.
- *
- * Remaining entry points for a live-data upgrade:
- *   - installPowerChart          rebind to a live workstation stream
- *   - installLuminescenceChart   add live lux series
+ * Every figure here is live or explicitly absent. Temperature, pressure,
+ * humidity and the camera come from the host's hardware (see
+ * pysim/sensors.py); workstation power comes from the smart plugs
+ * allocated to stations (see plugsClient.ts). Where no sensor is
+ * attached or no reading has arrived, the card says so instead of
+ * showing a value.
  */
 
 import {
@@ -32,13 +24,12 @@ import {
 } from "chart.js";
 
 import {
-  ACTIVE_COUNT,
-  IDLE_COUNT,
   STATION_COUNT,
-  TOTAL_POWER_W,
-  WORKSTATIONS,
+  formatWatts,
+  stationStates,
+  type StationState,
 } from "../data/workstations";
-
+import { latestPlugs, onPlugs, type PlugStatus } from "../plugsClient";
 import {
   type Telemetry,
   latestTelemetry,
@@ -69,8 +60,9 @@ interface Kpi {
   status: KpiStatus;
   sub: string;
   trend?: string;
-  trendDir?: "up" | "down" | "flat";
 }
+
+const NO_VALUE = "—";
 
 function temperatureStatus(c: number): KpiStatus {
   if (c < 16 || c > 30) return "critical";
@@ -88,14 +80,19 @@ function clockOf(iso: string): string {
 function sensorKpis(t: Telemetry): Kpi[] {
   const bme = t.sensors.bme280;
   const live = bme.available;
-  const sub = live ? `${bme.chip} · ${bme.address} · live` : "Awaiting sensor";
+  const sub = live ? `${bme.chip} · ${bme.address} · live` : "No sensor connected";
   const trend = live ? `Updated ${clockOf(t.ts)}` : "";
   const card = (key: string, label: string, v: number | undefined, unit: string, dp: number,
-                status: KpiStatus = "normal"): Kpi => ({
-    key, label, unit, sub, trend, trendDir: "flat",
-    value: live && v !== undefined ? v.toFixed(dp) : "—",
-    status: live && v !== undefined ? status : "normal",
-  });
+                status: KpiStatus = "normal"): Kpi => {
+    const has = live && v !== undefined;
+    return {
+      key, label, trend,
+      unit: has ? unit : undefined,
+      value: has ? v.toFixed(dp) : NO_VALUE,
+      status: has ? status : "normal",
+      sub: live && v === undefined ? "Not measured by this sensor" : sub,
+    };
+  };
   return [
     card("temp", "Ambient temperature", bme.temperature_c, "°C", 1,
          bme.temperature_c !== undefined ? temperatureStatus(bme.temperature_c) : "normal"),
@@ -104,84 +101,53 @@ function sensorKpis(t: Telemetry): Kpi[] {
   ];
 }
 
-function buildKpis(t: Telemetry): Kpi[] {
-  const kW = (TOTAL_POWER_W / 1000).toFixed(2);
+function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
+  const allocated = states.filter((st) => st.plugCount > 0);
+  const readings = allocated.filter((st) => st.powerW !== null);
+  const totalW = readings.reduce((sum, st) => sum + (st.powerW ?? 0), 0);
+  const active = allocated.filter((st) => st.status === "on" || st.detail === "High draw").length;
+  const offline = allocated.filter((st) => st.offlineCount > 0).length;
+  const plugs = s?.plugs ?? [];
+  const online = plugs.filter((p) => p.online).length;
+
   return [
-    ...sensorKpis(t),
     {
-      key: "power", label: "Total power draw", value: kW, unit: "kW",
-      status: TOTAL_POWER_W > 16000 ? "warning" : "normal",
-      sub: `${STATION_COUNT} workstation aggregate`,
-      trend: "+2.1% vs last hour", trendDir: "up",
+      key: "power", label: "Total power draw",
+      value: readings.length ? (totalW / 1000).toFixed(2) : NO_VALUE,
+      unit: readings.length ? "kW" : undefined,
+      status: "normal",
+      sub: !allocated.length
+        ? "No plugs allocated to stations"
+        : readings.length
+          ? `${readings.length} metered station${readings.length === 1 ? "" : "s"}`
+          : "No readings from allocated plugs",
     },
     {
-      key: "lux", label: "Ambient luminescence", value: "512", unit: "lux",
-      status: "normal", sub: "Overhead + daylight avg.",
-      trend: "-0.4% vs last hour", trendDir: "down",
+      key: "lux", label: "Ambient luminescence", value: NO_VALUE,
+      status: "normal", sub: "No light sensor connected",
     },
     {
       key: "stations", label: "Active workstations",
-      value: `${ACTIVE_COUNT}/${STATION_COUNT}`, unit: "",
-      status: "normal", sub: `${IDLE_COUNT} idle · 0 fault`,
-      trend: "0.0% vs last hour", trendDir: "flat",
+      value: allocated.length ? `${active}/${allocated.length}` : NO_VALUE,
+      status: offline ? "warning" : "normal",
+      sub: allocated.length
+        ? `${allocated.length - active - offline} idle · ${offline} offline`
+        : "No plugs allocated to stations",
     },
     {
-      key: "units", label: "Units online", value: "248", unit: "",
-      status: "normal", sub: "Bench equipment discovered",
-      trend: "0.0% vs last hour", trendDir: "flat",
+      key: "plugs", label: "Smart plugs online",
+      value: s?.available && plugs.length ? `${online}/${plugs.length}` : NO_VALUE,
+      status: s?.available && online < plugs.length ? "warning" : "normal",
+      sub: !s?.available ? "Plug broker not connected" : plugs.length ? "Reporting over MQTT" : "No plugs connected",
     },
     {
-      key: "iot", label: "IoT devices", value: "14", unit: "nodes",
-      status: "normal", sub: "MQTT mesh + gateways",
-      trend: "0.0% vs last hour", trendDir: "flat",
+      key: "allocated", label: "Stations with a plug",
+      value: `${allocated.length}/${STATION_COUNT}`,
+      status: "normal",
+      sub: allocated.length ? "Allocated on the Smart Plugs page" : "No data until plugs are allocated",
     },
   ];
 }
-
-// ---------------------------------------------------------------------
-// Time-series stubs (temperature + luminescence)
-// ---------------------------------------------------------------------
-
-function dummyTemperatureSeries(): { labels: string[]; values: number[] } {
-  const now = new Date();
-  const labels: string[] = [];
-  const values: number[] = [];
-  for (let i = 32; i >= 0; i--) {
-    const t = new Date(now.getTime() - i * 15 * 60 * 1000);
-    labels.push(`${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`);
-    values.push(22.5 + Math.sin(i / 4) * 0.9 + Math.cos(i / 7) * 0.5);
-  }
-  return { labels, values };
-}
-
-function dummyLuminescenceSeries(): { labels: string[]; ambient: number[]; daylight: number[] } {
-  const now = new Date();
-  const labels: string[] = [];
-  const ambient: number[] = [];
-  const daylight: number[] = [];
-  const n = 33;
-  for (let i = n - 1; i >= 0; i--) {
-    const t = new Date(now.getTime() - i * 15 * 60 * 1000);
-    labels.push(`${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`);
-    ambient.push(460 + Math.sin(i / 3) * 40);
-    const centred = (i - (n - 1) / 2) / n;
-    daylight.push(Math.max(0, 260 * Math.exp(-8 * centred * centred)));
-  }
-  return { labels, ambient, daylight };
-}
-
-// ---------------------------------------------------------------------
-// Lighting zones (overhead fluorescent banks)
-// ---------------------------------------------------------------------
-
-interface LightZone {
-  id: string; label: string; fixture: string; watts: number; on: boolean;
-}
-const ZONES: LightZone[] = [
-  { id: "north",   label: "Overhead · North bay",   fixture: "30 x T5 fluorescent", watts: 900, on: true  },
-  { id: "central", label: "Overhead · Central hall",fixture: "24 x T5 fluorescent", watts: 720, on: true  },
-  { id: "south",   label: "Overhead · South bay",   fixture: "30 x T5 fluorescent", watts: 900, on: false },
-];
 
 // ---------------------------------------------------------------------
 // Rendering
@@ -197,9 +163,6 @@ export function mountOverviewPage(root: HTMLElement): void {
   }
   mounted = true;
 
-  const activeLightsWatts = ZONES.filter((z) => z.on).reduce((s, z) => s + z.watts, 0);
-  const activeLightsCount = ZONES.filter((z) => z.on).length;
-
   root.classList.add("page-overview");
   root.innerHTML = `
     <div class="page-inner">
@@ -210,17 +173,6 @@ export function mountOverviewPage(root: HTMLElement): void {
             <span class="page-title-bold">Overview</span>
           </h2>
         </div>
-        <div class="page-controls">
-          <span class="pill pill-ok">All systems operational</span>
-          <label class="control">
-            <span class="control-label">Sampling</span>
-            <select disabled title="Read-only in the demo">
-              <option>30 s</option>
-              <option>1 min</option>
-              <option>5 min</option>
-            </select>
-          </label>
-        </div>
       </div>
 
       <div id="kpi-row" class="kpi-row"></div>
@@ -230,22 +182,28 @@ export function mountOverviewPage(root: HTMLElement): void {
           <header class="card-header">
             <div>
               <h3>Lab hall temperature</h3>
-              <div class="card-sub" id="temp-chart-sub">Placeholder data · last 8 hours</div>
+              <div class="card-sub" id="temp-chart-sub">BME280</div>
             </div>
-            <span class="pill pill-neutral" id="temp-chart-pill">Placeholder</span>
+            <span class="pill pill-neutral" id="temp-chart-pill">No sensor</span>
           </header>
-          <div class="chart-body"><canvas id="chart-temp"></canvas></div>
+          <div class="chart-body">
+            <canvas id="chart-temp" hidden></canvas>
+            <div class="empty-state" id="temp-empty">No temperature sensor connected</div>
+          </div>
         </section>
 
         <section class="card chart-card">
           <header class="card-header">
             <div>
-              <h3>Component power draw</h3>
-              <div class="card-sub">Top 10 workstations by current draw · Watts</div>
+              <h3>Workstation power draw</h3>
+              <div class="card-sub">Top 10 stations by current draw · Watts</div>
             </div>
-            <span class="pill pill-warn" id="pill-total-power">Total: ${(TOTAL_POWER_W / 1000).toFixed(2)} kW</span>
+            <span class="pill pill-neutral" id="pill-total-power">No data</span>
           </header>
-          <div class="chart-body"><canvas id="chart-power"></canvas></div>
+          <div class="chart-body">
+            <canvas id="chart-power" hidden></canvas>
+            <div class="empty-state" id="power-empty">No plugs allocated to stations</div>
+          </div>
         </section>
       </div>
 
@@ -254,10 +212,13 @@ export function mountOverviewPage(root: HTMLElement): void {
           <header class="card-header">
             <div>
               <h3>Luminescence levels</h3>
-              <div class="card-sub">Overhead vs daylight vs target</div>
+              <div class="card-sub">Light sensor</div>
             </div>
+            <span class="pill pill-neutral">No sensor</span>
           </header>
-          <div class="chart-body"><canvas id="chart-lux"></canvas></div>
+          <div class="chart-body">
+            <div class="empty-state">No light sensor connected</div>
+          </div>
         </section>
 
         <section class="card">
@@ -266,9 +227,9 @@ export function mountOverviewPage(root: HTMLElement): void {
               <h3>Lighting control</h3>
               <div class="card-sub">Zone-level status and override</div>
             </div>
-            <span class="pill pill-info">${activeLightsCount}/${ZONES.length} on · ${activeLightsWatts} W</span>
+            <span class="pill pill-neutral">Not connected</span>
           </header>
-          <div id="lighting-zones" class="zone-list"></div>
+          <div class="empty-state">No lighting controllers connected</div>
         </section>
       </div>
 
@@ -291,7 +252,7 @@ export function mountOverviewPage(root: HTMLElement): void {
           <header class="card-header">
             <div>
               <h3>Hardware status</h3>
-              <div class="card-sub">Sensors attached to the host</div>
+              <div class="card-sub">Sensors and devices attached to the host</div>
             </div>
           </header>
           <dl class="hw-list" id="hw-list"></dl>
@@ -300,11 +261,8 @@ export function mountOverviewPage(root: HTMLElement): void {
     </div>
   `;
 
-  installKpis(root);
   installTemperatureChart(root);
   installPowerChart(root);
-  installLuminescenceChart(root);
-  installLightingControl(root);
   installCamera(root);
 
   // Canvas text is rasterised with whatever font is ready at draw time,
@@ -316,16 +274,22 @@ export function mountOverviewPage(root: HTMLElement): void {
   onTelemetry((t) => {
     const bme = t.sensors.bme280;
     if (bme.available && bme.temperature_c !== undefined) recordTemperature(bme.temperature_c);
-    installKpis(root);
+    refreshKpis(root);
     refreshTemperatureChart(root, t);
     refreshCamera(root, t);
-    refreshHardwareList(root, t);
+    refreshHardwareList(root);
+  });
+  onPlugs(() => {
+    refreshKpis(root);
+    refreshPowerChart(root);
+    refreshHardwareList(root);
   });
 }
 
-function installKpis(root: HTMLElement): void {
-  const row = root.querySelector<HTMLElement>("#kpi-row")!;
-  row.innerHTML = buildKpis(latestTelemetry()).map((k) => `
+function refreshKpis(root: HTMLElement): void {
+  const plugs = latestPlugs();
+  const kpis = [...sensorKpis(latestTelemetry()), ...plugKpis(plugs, stationStates(plugs))];
+  root.querySelector<HTMLElement>("#kpi-row")!.innerHTML = kpis.map((k) => `
     <article class="kpi-card kpi-${k.status}">
       <header class="kpi-header">
         <div class="kpi-label">${k.label}</div>
@@ -336,22 +300,24 @@ function installKpis(root: HTMLElement): void {
         ${k.unit ? `<span class="kpi-unit">${k.unit}</span>` : ""}
       </div>
       <div class="kpi-sub">${k.sub}</div>
-      <div class="kpi-trend kpi-trend-${k.trendDir ?? "flat"}">${k.trend ?? ""}</div>
+      <div class="kpi-trend">${k.trend ?? ""}</div>
     </article>
   `).join("");
 }
 
+// ---------------------------------------------------------------------
+// Temperature chart
+// ---------------------------------------------------------------------
+
 function installTemperatureChart(root: HTMLElement): void {
   const canvas = root.querySelector<HTMLCanvasElement>("#chart-temp")!;
-  const { labels, values } = dummyTemperatureSeries();
-
   const chart = new Chart(canvas, {
     type: "line",
     data: {
-      labels,
+      labels: [],
       datasets: [{
-        label: "Ambient",
-        data: values,
+        label: "BME280",
+        data: [],
         borderColor: getCssVar("--accent"),
         backgroundColor: getCssVarAlpha("--accent", 0.10),
         fill: true,
@@ -365,28 +331,118 @@ function installTemperatureChart(root: HTMLElement): void {
   CHART_INSTANCES.set("temp", chart);
 }
 
-let tempChartLive = false;
-
 function refreshTemperatureChart(root: HTMLElement, t: Telemetry): void {
   const chart = CHART_INSTANCES.get("temp");
   if (!chart) return;
-  const live = t.sensors.bme280.available;
-  if (!live && !tempChartLive) return;
+  const bme = t.sensors.bme280;
+  const { labels, values } = temperatureHistory();
+  const hasData = values.length > 0;
 
-  const { labels, values } = live ? temperatureHistory() : dummyTemperatureSeries();
-  chart.data.labels = labels;
-  chart.data.datasets[0].data = values;
-  chart.data.datasets[0].label = live ? "BME280" : "Ambient";
-  chart.update("none");
-  tempChartLive = live;
-
+  const canvas = root.querySelector<HTMLCanvasElement>("#chart-temp")!;
+  const empty = root.querySelector<HTMLElement>("#temp-empty")!;
   const pill = root.querySelector<HTMLElement>("#temp-chart-pill")!;
   const sub = root.querySelector<HTMLElement>("#temp-chart-sub")!;
-  pill.className = `pill ${live ? "pill-ok" : "pill-neutral"}`;
-  pill.textContent = live ? "Live" : "Placeholder";
-  sub.textContent = live
+
+  canvas.hidden = !hasData;
+  empty.hidden = hasData;
+  empty.textContent = bme.available ? "Waiting for the first reading" : "No temperature sensor connected";
+  pill.className = `pill ${bme.available ? "pill-ok" : "pill-neutral"}`;
+  pill.textContent = bme.available ? "Live" : hasData ? "Sensor lost" : "No sensor";
+  sub.textContent = hasData
     ? `BME280 · ${values.length} reading${values.length === 1 ? "" : "s"} since page load`
-    : "Placeholder data · last 8 hours";
+    : "BME280";
+
+  if (!hasData) return;
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = values;
+  chart.update("none");
+}
+
+// ---------------------------------------------------------------------
+// Power chart
+// ---------------------------------------------------------------------
+
+let topStations: StationState[] = [];
+
+function barColours(stations: StationState[]): string[] {
+  return stations.map((st) =>
+    st.status === "issue" ? getCssVar("--danger")
+      : st.status === "on" ? getCssVar("--warn")
+        : getCssVar("--ok"));
+}
+
+function installPowerChart(root: HTMLElement): void {
+  const canvas = root.querySelector<HTMLCanvasElement>("#chart-power")!;
+  const chart = new Chart(canvas, {
+    type: "bar",
+    data: {
+      labels: [],
+      datasets: [{
+        label: "Current draw (W)",
+        data: [],
+        backgroundColor: [],
+        borderRadius: 3,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const v = ctx.parsed.x;
+              return v == null ? "" : `${v.toFixed(0)} W`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          beginAtZero: true,
+          grid: { color: getCssVarAlpha("--border", 0.5) },
+          ticks: { color: getCssVar("--muted"), callback: (v) => `${v} W` },
+        },
+        y: {
+          grid: { display: false },
+          ticks: { color: getCssVar("--text") },
+        },
+      },
+    },
+  });
+  CHART_INSTANCES.set("power", chart);
+}
+
+function refreshPowerChart(root: HTMLElement): void {
+  const chart = CHART_INSTANCES.get("power");
+  if (!chart) return;
+  const states = stationStates(latestPlugs());
+  const allocated = states.filter((st) => st.plugCount > 0);
+  const readings = allocated.filter((st) => st.powerW !== null);
+  topStations = [...readings].sort((a, b) => (b.powerW ?? 0) - (a.powerW ?? 0)).slice(0, 10);
+
+  const canvas = root.querySelector<HTMLCanvasElement>("#chart-power")!;
+  const empty = root.querySelector<HTMLElement>("#power-empty")!;
+  const pill = root.querySelector<HTMLElement>("#pill-total-power")!;
+  const hasData = topStations.length > 0;
+
+  canvas.hidden = !hasData;
+  empty.hidden = hasData;
+  empty.textContent = allocated.length
+    ? "No power readings from the allocated plugs"
+    : "No plugs allocated to stations";
+  const total = readings.reduce((sum, st) => sum + (st.powerW ?? 0), 0);
+  pill.className = `pill ${hasData ? "pill-warn" : "pill-neutral"}`;
+  pill.textContent = hasData ? `Total: ${formatWatts(total)}` : "No data";
+
+  if (!hasData) return;
+  chart.data.labels = topStations.map((st) => st.split ? `${st.station.label} · ${st.plugCount} instruments` : `${st.station.label} · ${st.plug?.name ?? st.topic}`);
+  chart.data.datasets[0].data = topStations.map((st) => st.powerW ?? 0);
+  chart.data.datasets[0].backgroundColor = barColours(topStations);
+  chart.update("none");
 }
 
 // ---------------------------------------------------------------------
@@ -447,14 +503,22 @@ function refreshCamera(root: HTMLElement, t: Telemetry): void {
   }
 }
 
-function refreshHardwareList(root: HTMLElement, t: Telemetry): void {
+function refreshHardwareList(root: HTMLElement): void {
+  const t = latestTelemetry();
   const bme = t.sensors.bme280;
   const cam = t.sensors.camera;
+  const s = latestPlugs();
+  const plugs = s?.plugs ?? [];
+  const online = plugs.filter((p) => p.online).length;
   const rows: [string, boolean, string][] = [
     ["BME280", bme.available,
       bme.available ? `${bme.chip} at ${bme.address} on I2C bus 1` : bme.error ?? "Not detected"],
     ["Camera", cam.available,
       cam.available ? `${cam.model} via picamera2` : cam.error ?? "Not detected"],
+    ["Light sensor", false, "Not detected"],
+    ["Smart plugs", !!s?.available && online > 0,
+      !s?.available ? s?.error ?? "Not available"
+        : plugs.length ? `${online} of ${plugs.length} online via MQTT` : "Broker connected · no plugs yet"],
   ];
   // Error strings come from the server, so build nodes rather than HTML.
   const list = root.querySelector<HTMLElement>("#hw-list")!;
@@ -467,130 +531,6 @@ function refreshHardwareList(root: HTMLElement, t: Telemetry): void {
     dd.textContent = detail;
     return [dt, dd];
   }));
-}
-
-function installPowerChart(root: HTMLElement): void {
-  const canvas = root.querySelector<HTMLCanvasElement>("#chart-power")!;
-  const top = [...WORKSTATIONS].sort((a, b) => b.power_w - a.power_w).slice(0, 10);
-
-  const chart = new Chart(canvas, {
-    type: "bar",
-    data: {
-      labels: top.map((w) => `${w.label} · Position ${w.row}`),
-      datasets: [{
-        label: "Current draw (W)",
-        data: top.map((w) => w.power_w),
-        backgroundColor: top.map((w) =>
-          w.active ? getCssVar("--accent") : getCssVarAlpha("--text", 0.18),
-        ),
-        borderRadius: 3,
-      }],
-    },
-    options: {
-      indexAxis: "y",
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              const v = ctx.parsed.x;
-              return v == null ? "" : `${v.toFixed(0)} W`;
-            },
-          },
-        },
-      },
-      scales: {
-        x: {
-          beginAtZero: true,
-          grid: { color: getCssVarAlpha("--border", 0.5) },
-          ticks: { color: getCssVar("--muted"), callback: (v) => `${v} W` },
-        },
-        y: {
-          grid: { display: false },
-          ticks: { color: getCssVar("--text") },
-        },
-      },
-    },
-  });
-  CHART_INSTANCES.set("power", chart);
-}
-
-function installLuminescenceChart(root: HTMLElement): void {
-  const canvas = root.querySelector<HTMLCanvasElement>("#chart-lux")!;
-  const { labels, ambient, daylight } = dummyLuminescenceSeries();
-  const target = new Array(labels.length).fill(500);
-
-  const chart = new Chart(canvas, {
-    type: "line",
-    data: {
-      labels,
-      datasets: [
-        {
-          label: "Ambient",
-          data: ambient,
-          borderColor: getCssVar("--accent"),
-          borderWidth: 2,
-          pointRadius: 0,
-          tension: 0.35,
-        },
-        {
-          label: "Target (500 lux)",
-          data: target,
-          borderColor: getCssVar("--ok"),
-          borderDash: [6, 6],
-          borderWidth: 1.5,
-          pointRadius: 0,
-        },
-        {
-          label: "Daylight",
-          data: daylight,
-          borderColor: getCssVar("--warn"),
-          backgroundColor: getCssVarAlpha("--warn", 0.06),
-          fill: true,
-          borderWidth: 2,
-          pointRadius: 0,
-          tension: 0.4,
-        },
-      ],
-    },
-    options: sharedChartOptions({ yUnit: "lux", legend: true }),
-  });
-  CHART_INSTANCES.set("lux", chart);
-}
-
-function installLightingControl(root: HTMLElement): void {
-  const host = root.querySelector<HTMLElement>("#lighting-zones")!;
-  host.innerHTML = ZONES.map((z) => `
-    <div class="zone-row" data-zone="${z.id}">
-      <div class="zone-meta">
-        <div class="zone-label">${z.label}</div>
-        <div class="zone-fixture">${z.fixture}</div>
-      </div>
-      <div class="zone-bar-wrap">
-        <div class="zone-bar"><div class="zone-bar-fill" style="width:${z.on ? 85 : 0}%"></div></div>
-      </div>
-      <div class="zone-watts">${z.on ? z.watts : 0} W</div>
-      <label class="switch">
-        <input type="checkbox" ${z.on ? "checked" : ""}>
-        <span class="switch-slider"></span>
-      </label>
-    </div>
-  `).join("");
-
-  host.querySelectorAll<HTMLInputElement>(".switch input").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      const row = cb.closest<HTMLElement>(".zone-row")!;
-      const on = cb.checked;
-      const fill = row.querySelector<HTMLElement>(".zone-bar-fill")!;
-      const watts = row.querySelector<HTMLElement>(".zone-watts")!;
-      const zone = ZONES.find((z) => z.id === row.dataset.zone)!;
-      fill.style.width = on ? "85%" : "0%";
-      watts.textContent = `${on ? zone.watts : 0} W`;
-    });
-  });
 }
 
 // ---------------------------------------------------------------------
@@ -630,11 +570,7 @@ function sharedChartOptions(opts: SharedOpts) {
 export function repaintOverviewCharts(): void {
   const powerChart = CHART_INSTANCES.get("power");
   if (powerChart) {
-    const top = [...WORKSTATIONS].sort((a, b) => b.power_w - a.power_w).slice(0, 10);
-    const ds = powerChart.data.datasets[0];
-    (ds as any).backgroundColor = top.map((w) =>
-      w.active ? getCssVar("--accent") : getCssVarAlpha("--text", 0.18),
-    );
+    powerChart.data.datasets[0].backgroundColor = barColours(topStations);
   }
   for (const chart of CHART_INSTANCES.values()) chart.update("none");
 }

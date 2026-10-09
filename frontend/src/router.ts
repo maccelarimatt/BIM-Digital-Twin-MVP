@@ -1,13 +1,13 @@
 /**
- * Minimal hash-based router. Three routes.
+ * Minimal hash-based router. Four routes.
  *
  * Using hash rather than history-API paths keeps the deploy story
  * simple: no server rewrite rules needed, works over `file://`, works
  * behind any CDN.
  */
 
-export type Route = "overview" | "assets" | "twin";
-export const ROUTES: readonly Route[] = ["overview", "assets", "twin"] as const;
+export type Route = "overview" | "assets" | "plugs" | "twin";
+export const ROUTES: readonly Route[] = ["overview", "assets", "plugs", "twin"] as const;
 const DEFAULT: Route = "overview";
 
 export function currentRoute(): Route {

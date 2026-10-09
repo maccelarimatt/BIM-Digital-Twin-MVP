@@ -10,8 +10,9 @@
  *      shown again (keeps the WebGL scene alive between tab switches).
  *
  * Temperature, pressure, humidity and the camera come live from the host
- * (see telemetry.ts); workstation and lighting values are still generated
- * in the browser -- see frontend/src/data/workstations.ts.
+ * (see telemetry.ts); workstation power comes from the smart plug
+ * allocated to each station (see plugsClient.ts). The lab assistant chat
+ * (assistant.ts) floats over every page.
  */
 
 // Bidvest's typeface, bundled rather than loaded from Google Fonts: phones on
@@ -19,9 +20,11 @@
 import "@fontsource-variable/roboto-condensed/wght.css";
 import "./style.css";
 
+import { mountAssistant } from "./assistant";
 import { mountNav } from "./nav";
 import { mountAssetsPage } from "./pages/assets";
 import { mountOverviewPage, repaintOverviewCharts } from "./pages/overview";
+import { mountPlugsPage } from "./pages/plugs";
 import { mountTwinPage } from "./pages/twin";
 import { onRouteChange, type Route } from "./router";
 import { initTheme } from "./theme";
@@ -43,9 +46,14 @@ app.appendChild(pages);
 const pageRoots: Record<Route, HTMLElement> = {
   overview: makePageRoot("overview"),
   assets:   makePageRoot("assets"),
+  plugs:    makePageRoot("plugs"),
   twin:     makePageRoot("twin"),
 };
 for (const el of Object.values(pageRoots)) pages.appendChild(el);
+
+const assistantEl = document.createElement("aside");
+app.appendChild(assistantEl);
+mountAssistant(assistantEl);
 
 function makePageRoot(route: Route): HTMLElement {
   const el = document.createElement("section");
@@ -70,6 +78,7 @@ onRouteChange(async (route) => {
   try {
     if (route === "overview") mountOverviewPage(root);
     else if (route === "assets") mountAssetsPage(root);
+    else if (route === "plugs") mountPlugsPage(root);
     else if (route === "twin") await mountTwinPage(root);
   } catch (err) {
     console.error(`Failed to mount ${route} page`, err);

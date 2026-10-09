@@ -9,7 +9,7 @@
  * still answers 200 with `available: false`, and so does this module
  * when the request itself fails (an older deploy with no /api route).
  * Callers therefore only ever branch on `available`, never on errors,
- * and keep their placeholder data when it is false.
+ * and show "no sensor" when it is false.
  */
 
 export interface Bme280Reading {
@@ -91,9 +91,8 @@ export function onTelemetry(fn: Listener): () => void {
  * Rolling history of live temperature samples.
  *
  * Real history has to be accumulated as it arrives -- the sensor has no
- * backlog to read. The dashboard therefore shows its placeholder series
- * until hardware appears, then switches to this buffer rather than
- * splicing real points onto invented ones.
+ * backlog to read. The dashboard therefore shows no series until the
+ * first reading arrives.
  */
 const MAX_HISTORY = 120;
 const history: { t: Date; c: number }[] = [];

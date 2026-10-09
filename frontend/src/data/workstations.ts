@@ -1,19 +1,15 @@
 /**
- * Electronics-lab workstation catalogue.
+ * Electronics-lab workstation catalogue and live station state.
  *
- * The lab has 15 workbenches with six workstations per table. Each
- * workstation carries a typical test kit: oscilloscope, power supply,
- * function generator, DMM, and a bench PC.
- *
- * All values here are DUMMY. The active/idle split and the
- * per-station power draw are generated deterministically from a
- * seeded PRNG so a page reload always yields the same numbers --
- * no jitter across refreshes.
- *
- * When live IoT telemetry lands (see iot/README.md), the shape of
- * each record is what a normaliser message would map onto; the id
- * matches what the ESP32-node topic_map would carry.
+ * The lab has 15 workbenches with six workstations per table. The
+ * catalogue is static; everything live about a station comes from the
+ * Tasmota smart plug allocated to it (see plugsClient.ts and
+ * pysim/plugs.py), or, when the station is split, from the plugs
+ * allocated to its four instruments. A station with no plug allocated
+ * has no data and is shown as such -- nothing here is invented.
  */
+
+import type { Plug, PlugStatus } from "../plugsClient";
 
 export interface Workstation {
   /** Canonical id, mirrors the future Pset_BidvestDigitalTwin.id. */
@@ -22,10 +18,6 @@ export interface Workstation {
   label: string;
   /** Position letter (A - F) on the parent table. */
   row: string;
-  /** Whether the bench is currently in use. Drives colour + KPIs. */
-  active: boolean;
-  /** Instantaneous power draw in Watts. */
-  power_w: number;
   /** Room / area the bench sits in (all one hall for now). */
   area: string;
 }
@@ -35,55 +27,148 @@ export const ROWS = ["A", "B", "C", "D", "E", "F"] as const;
 export const WORKSTATIONS_PER_TABLE = 6;
 export const TABLE_COUNT = STATION_COUNT / WORKSTATIONS_PER_TABLE;
 
-export type WorkstationPowerStatus = "idle" | "on" | "issue";
+/** Records are table-major: each consecutive group of six is one table. */
+export const WORKSTATIONS: readonly Workstation[] = Object.freeze(
+  Array.from({ length: STATION_COUNT }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `workstation_${n}`, label: `Station ${n}`, row: ROWS[i % ROWS.length], area: "Main hall" };
+  }),
+);
 
-/** Temporary demo thresholds until real device state/fault telemetry exists. */
+/**
+ * The four instruments on every bench. A station is normally one unit on
+ * one plug; it can be split so each instrument has its own plug. The ids
+ * match pysim/plugs.py COMPONENTS.
+ */
+export const COMPONENTS = [
+  { id: "multimeter", label: "Multimeter", short: "DMM" },
+  { id: "oscilloscope", label: "Oscilloscope", short: "OSC" },
+  { id: "power_supply", label: "DC power supply", short: "PSU" },
+  { id: "function_generator", label: "Function generator", short: "GEN" },
+] as const;
+
+export type ComponentId = (typeof COMPONENTS)[number]["id"];
+export type Component = (typeof COMPONENTS)[number];
+
+/** Allocation target: "workstation_NN" or "workstation_NN:<component>". */
+export function targetId(stationId: string, component?: ComponentId): string {
+  return component ? `${stationId}:${component}` : stationId;
+}
+
+/** "Station 01" or "Station 01 · Oscilloscope". */
+export function targetLabel(target: string): string {
+  const [stationId, componentId] = target.split(":");
+  const station = WORKSTATIONS.find((ws) => ws.id === stationId)?.label ?? stationId;
+  const component = COMPONENTS.find((c) => c.id === componentId);
+  return component ? `${station} · ${component.label}` : station;
+}
+
+/** "none" = no plug allocated, so no data. */
+export type WorkstationStatus = "none" | "idle" | "on" | "issue";
+
 export const POWER_STATUS_THRESHOLDS = Object.freeze({
   idleBelowW: 50,
   issueAboveW: 300,
 });
 
-export function workstationPowerStatus(powerW: number): WorkstationPowerStatus {
-  if (powerW < POWER_STATUS_THRESHOLDS.idleBelowW) return "idle";
-  if (powerW > POWER_STATUS_THRESHOLDS.issueAboveW) return "issue";
-  return "on";
+/** The live state of one plug-fed target: a whole station or one instrument. */
+export interface PlugState {
+  /** Allocation target id, see targetId(). */
+  target: string;
+  /** Topic of the allocated plug, or null when none is allocated. */
+  topic: string | null;
+  /** The allocated plug as last reported, or null if it has not been seen. */
+  plug: Plug | null;
+  status: WorkstationStatus;
+  /** Live draw in Watts; null when there is no meter reading. */
+  powerW: number | null;
+  /** Short human description of the state, e.g. "No plug", "Offline". */
+  detail: string;
 }
 
-/** Deterministic PRNG so the dashboard doesn't jitter on reload. */
-function seededRand(i: number, salt = 0): number {
-  const x = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453;
-  return x - Math.floor(x);
+export interface ComponentState extends PlugState {
+  component: Component;
 }
 
-function buildWorkstations(): Workstation[] {
-  const out: Workstation[] = [];
-  for (let i = 1; i <= STATION_COUNT; i++) {
-    // ~69 % active -> gives us the "62/90 active" KPI.
-    const active = seededRand(i, 1) > 0.31;
-    // Active benches draw 120-340 W (scope + PSU + gen + PC + sig).
-    // Idle benches draw 15-40 W (equipment standby only).
-    const power = active
-      ? Math.round(120 + seededRand(i, 2) * 220)
-      : Math.round(15 + seededRand(i, 3) * 25);
-    // Records are table-major: every consecutive group of six maps to
-    // the six physical positions on one table. Cycling A-F keeps the
-    // dashboard's row/position field evenly distributed (15 each).
-    const row = ROWS[(i - 1) % ROWS.length];
-    out.push({
-      id: `workstation_${String(i).padStart(2, "0")}`,
-      label: `Station ${String(i).padStart(2, "0")}`,
-      row,
-      area: "Main hall",
-      active,
-      power_w: power,
-    });
+export interface StationState extends PlugState {
+  station: Workstation;
+  /** True when the station is split into its four instruments. The
+   * station-level fields then summarise the components, and `topic` /
+   * `plug` are null. */
+  split: boolean;
+  /** One entry per instrument, in COMPONENTS order (also when not split,
+   * so a panel can show what is allocated for the other mode). */
+  components: ComponentState[];
+  /** Plugs feeding the station in its current mode. */
+  plugCount: number;
+  /** Plugs in the current mode that are not reporting. */
+  offlineCount: number;
+}
+
+function plugState(target: string, topic: string | null, plug: Plug | null): PlugState {
+  const base = { target, topic, plug, powerW: null };
+  if (!topic) return { ...base, status: "none", detail: "No plug" };
+  if (!plug || !plug.online) return { ...base, status: "issue", detail: "Plug offline" };
+  const powerW = typeof plug.energy?.Power === "number" ? plug.energy.Power : null;
+  if (plug.power === "OFF") return { ...base, powerW, status: "idle", detail: "Switched off" };
+  if (powerW === null) return { ...base, status: "on", detail: "On · no reading" };
+  if (powerW > POWER_STATUS_THRESHOLDS.issueAboveW) return { ...base, powerW, status: "issue", detail: "High draw" };
+  if (powerW < POWER_STATUS_THRESHOLDS.idleBelowW) return { ...base, powerW, status: "idle", detail: "Idle" };
+  return { ...base, powerW, status: "on", detail: "In use" };
+}
+
+/** Worst status first: any issue beats any on, which beats any idle. */
+export function overallStatus(states: readonly { status: WorkstationStatus }[]): WorkstationStatus {
+  for (const status of ["issue", "on", "idle"] as const) {
+    if (states.some((s) => s.status === status)) return status;
   }
-  return out;
+  return "none";
 }
 
-/** The frozen list. Import this rather than rolling your own copy. */
-export const WORKSTATIONS: readonly Workstation[] = Object.freeze(buildWorkstations());
+function splitSummary(station: Workstation, components: ComponentState[]): StationState {
+  const fed = components.filter((c) => c.topic);
+  const readings = fed.filter((c) => c.powerW !== null);
+  const offlineCount = fed.filter((c) => c.detail === "Plug offline").length;
+  const status = overallStatus(components);
+  const detail = !fed.length
+    ? "Split · no plugs"
+    : offlineCount
+      ? `${offlineCount} plug${offlineCount === 1 ? "" : "s"} offline`
+      : components.some((c) => c.detail === "High draw")
+        ? "High draw"
+        : `Split · ${fed.length} of ${components.length} plugs`;
+  return {
+    station, split: true, components,
+    target: station.id, topic: null, plug: null, status, detail,
+    powerW: readings.length ? readings.reduce((sum, c) => sum + (c.powerW ?? 0), 0) : null,
+    plugCount: fed.length, offlineCount,
+  };
+}
 
-export const TOTAL_POWER_W = WORKSTATIONS.reduce((s, w) => s + w.power_w, 0);
-export const ACTIVE_COUNT = WORKSTATIONS.filter((w) => w.active).length;
-export const IDLE_COUNT = STATION_COUNT - ACTIVE_COUNT;
+/** One entry per workstation, in catalogue order. */
+export function stationStates(s: PlugStatus | null): StationState[] {
+  const byTopic = new Map((s?.plugs ?? []).map((p) => [p.topic, p]));
+  const split = new Set(s?.split ?? []);
+  const stateOf = (target: string) => {
+    const topic = s?.stations?.[target] ?? null;
+    return plugState(target, topic, topic ? byTopic.get(topic) ?? null : null);
+  };
+  return WORKSTATIONS.map((ws) => {
+    const components = COMPONENTS.map((component) => ({
+      ...stateOf(targetId(ws.id, component.id)), component,
+    }));
+    if (split.has(ws.id)) return splitSummary(ws, components);
+    const whole = stateOf(ws.id);
+    return {
+      ...whole, station: ws, split: false, components,
+      plugCount: whole.topic ? 1 : 0,
+      offlineCount: whole.detail === "Plug offline" ? 1 : 0,
+    };
+  });
+}
+
+export function formatWatts(watts: number | null): string {
+  if (watts === null) return "—";
+  if (watts < 1000) return `${Math.round(watts)} W`;
+  return `${(watts / 1000).toFixed(2)} kW`;
+}

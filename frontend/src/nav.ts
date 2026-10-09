@@ -1,10 +1,6 @@
 /**
  * Persistent header, laid out like bidvest.co.za: a white brand bar with
  * the logo, over an indigo navigation bar with the page tabs.
- *
- * A quiet pill notes that only part of the dashboard is live: the
- * environment sensors and camera are real, workstation and lighting
- * figures are still placeholders.
  */
 
 import { ROUTES, currentRoute, navigate, onRouteChange, type Route } from "./router";
@@ -13,6 +9,7 @@ import { readTheme, toggleTheme } from "./theme";
 const TAB_LABELS: Record<Route, string> = {
   overview: "Overview",
   assets: "Assets",
+  plugs: "Smart Plugs",
   twin: "Digital Twin",
 };
 
@@ -45,7 +42,6 @@ export function mountNav(container: HTMLElement): void {
       `).join("")}
     </nav>
     <div class="nav-right">
-      <span class="demo-pill" title="Temperature, pressure, humidity and the camera are live; workstation and lighting values are placeholder data">Partly demo data</span>
       <button class="icon-btn theme-toggle" id="theme-toggle" title="Toggle light or dark theme" aria-label="Toggle theme">
         <span class="theme-icon" aria-hidden="true">${themeIcon()}</span>
       </button>

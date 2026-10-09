@@ -47,5 +47,8 @@ CLAUDE.md
 model/exports/*.tmp
 model/exports/cache/
 
+# Station-to-plug allocations made on this Pi (pysim/plugs.py)
+/data/
+
 # Large simulation outputs — commit only curated playback files
 simulation/output/raw/
