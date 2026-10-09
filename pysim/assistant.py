@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -40,9 +41,10 @@ CONFIG_FILE = Path(os.environ.get(
     Path(__file__).resolve().parent.parent / "data" / "assistant.env",
 ))
 DEFAULTS = {
-    # Groq: free tier, no card, open-weight models. See README.
+    # Groq: free tier, no card, open-weight models. See README. Groq
+    # retires models over time; a 404 lists the current ones.
     "ASSISTANT_BASE_URL": "https://api.groq.com/openai/v1",
-    "ASSISTANT_MODEL": "llama-3.3-70b-versatile",
+    "ASSISTANT_MODEL": "qwen/qwen3.8-27b",
     "ASSISTANT_API_KEY": "",
 }
 
@@ -366,12 +368,9 @@ def chat(messages: object, page: str = "") -> str:
         "temperature": 0.3,
         "max_tokens": MAX_REPLY_TOKENS,
     }).encode("utf-8")
-    headers = {"Content-Type": "application/json", "User-Agent": "bidvest-digital-twin"}
-    if cfg["ASSISTANT_API_KEY"]:
-        headers["Authorization"] = f"Bearer {cfg['ASSISTANT_API_KEY']}"
     req = urllib.request.Request(
         cfg["ASSISTANT_BASE_URL"].rstrip("/") + "/chat/completions",
-        data=body, headers=headers, method="POST")
+        data=body, headers=_headers(cfg), method="POST")
 
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as res:
@@ -382,7 +381,9 @@ def chat(messages: object, page: str = "") -> str:
         raise AssistantError({
             401: "The API key was rejected. Check ASSISTANT_API_KEY on the Pi.",
             403: "The API key is not allowed to use this model.",
-            404: f"The model \"{cfg['ASSISTANT_MODEL']}\" was not found. Check ASSISTANT_MODEL on the Pi.",
+            404: f"The model \"{cfg['ASSISTANT_MODEL']}\" is not offered by "
+                 f"{status()['provider']}. Set ASSISTANT_MODEL on the Pi to one it has"
+                 + _model_suggestions(cfg) + ".",
             429: "The free API quota is used up for now. Please try again shortly.",
         }.get(exc.code, f"The AI service returned an error ({exc.code}).")) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -396,6 +397,35 @@ def chat(messages: object, page: str = "") -> str:
         reply = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise AssistantError("The AI service sent an empty reply.") from exc
-    if not isinstance(reply, str) or not reply.strip():
+    if not isinstance(reply, str):
         raise AssistantError("The AI service sent an empty reply.")
-    return reply.strip()
+    # Reasoning models can leave their working in the reply.
+    reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.DOTALL).strip()
+    if not reply:
+        raise AssistantError("The AI service sent an empty reply.")
+    return reply
+
+
+def _headers(cfg: dict[str, str]) -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "User-Agent": "bidvest-digital-twin"}
+    if cfg["ASSISTANT_API_KEY"]:
+        headers["Authorization"] = f"Bearer {cfg['ASSISTANT_API_KEY']}"
+    return headers
+
+
+# Model ids that are not chat models (speech, safety classifiers).
+_NOT_CHAT = re.compile(r"whisper|orpheus|guard|tts|embed", re.IGNORECASE)
+
+
+def _model_suggestions(cfg: dict[str, str]) -> str:
+    """", for example a, b or c" from the provider's model list, or ""."""
+    req = urllib.request.Request(cfg["ASSISTANT_BASE_URL"].rstrip("/") + "/models",
+                                 headers=_headers(cfg))
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            models = json.loads(res.read().decode("utf-8")).get("data", [])
+        ids = sorted(m["id"] for m in models
+                     if m.get("active", True) and not _NOT_CHAT.search(m["id"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    return f", for example {', '.join(ids[:5])}" if ids else ""

@@ -133,7 +133,7 @@ The **Ask the assistant** button on every page opens a help chat. It answers
 and station allocations, and explains how to use the site. It can only read
 and explain: it cannot switch plugs or change settings.
 
-The model is an open-weight one (Llama by default) on a hosted,
+The model is an open-weight one (Qwen by default) on a hosted,
 OpenAI-compatible API. The API key stays on the Pi; browsers never see it. To
 set it up:
 
