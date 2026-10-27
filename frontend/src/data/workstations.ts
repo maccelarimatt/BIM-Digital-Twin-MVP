@@ -10,6 +10,9 @@
  */
 
 import type { Plug, PlugStatus } from "../plugsClient";
+import { statusSettings, type WorkstationStatus } from "../statusSettings";
+
+export type { WorkstationStatus };
 
 export interface Workstation {
   /** Canonical id, mirrors the future Pset_BidvestDigitalTwin.id. */
@@ -63,14 +66,6 @@ export function targetLabel(target: string): string {
   return component ? `${station} · ${component.label}` : station;
 }
 
-/** "none" = no plug allocated, so no data. */
-export type WorkstationStatus = "none" | "idle" | "on" | "issue";
-
-export const POWER_STATUS_THRESHOLDS = Object.freeze({
-  idleBelowW: 50,
-  issueAboveW: 300,
-});
-
 /** The live state of one plug-fed target: a whole station or one instrument. */
 export interface PlugState {
   /** Allocation target id, see targetId(). */
@@ -105,21 +100,21 @@ export interface StationState extends PlugState {
   offlineCount: number;
 }
 
+/** Mirrors _target_status() in pysim/assistant.py. */
 function plugState(target: string, topic: string | null, plug: Plug | null): PlugState {
   const base = { target, topic, plug, powerW: null };
   if (!topic) return { ...base, status: "none", detail: "No plug" };
-  if (!plug || !plug.online) return { ...base, status: "issue", detail: "Plug offline" };
+  if (!plug || !plug.online) return { ...base, status: "offline", detail: "Plug offline" };
   const powerW = typeof plug.energy?.Power === "number" ? plug.energy.Power : null;
-  if (plug.power === "OFF") return { ...base, powerW, status: "idle", detail: "Switched off" };
+  if (plug.power === "OFF") return { ...base, powerW, status: "off", detail: "Switched off" };
   if (powerW === null) return { ...base, status: "on", detail: "On · no reading" };
-  if (powerW > POWER_STATUS_THRESHOLDS.issueAboveW) return { ...base, powerW, status: "issue", detail: "High draw" };
-  if (powerW < POWER_STATUS_THRESHOLDS.idleBelowW) return { ...base, powerW, status: "idle", detail: "Idle" };
-  return { ...base, powerW, status: "on", detail: "In use" };
+  if (powerW > statusSettings().in_use_above_w) return { ...base, powerW, status: "on", detail: "In use" };
+  return { ...base, powerW, status: "idle", detail: "Idle" };
 }
 
-/** Worst status first: any issue beats any on, which beats any idle. */
+/** Most urgent first: any offline plug beats any in use, then idle, then off. */
 export function overallStatus(states: readonly { status: WorkstationStatus }[]): WorkstationStatus {
-  for (const status of ["issue", "on", "idle"] as const) {
+  for (const status of ["offline", "on", "idle", "off"] as const) {
     if (states.some((s) => s.status === status)) return status;
   }
   return "none";
@@ -134,9 +129,7 @@ function splitSummary(station: Workstation, components: ComponentState[]): Stati
     ? "Split · no plugs"
     : offlineCount
       ? `${offlineCount} plug${offlineCount === 1 ? "" : "s"} offline`
-      : components.some((c) => c.detail === "High draw")
-        ? "High draw"
-        : `Split · ${fed.length} of ${components.length} plugs`;
+      : `Split · ${fed.length} of ${components.length} plugs`;
   return {
     station, split: true, components,
     target: station.id, topic: null, plug: null, status, detail,

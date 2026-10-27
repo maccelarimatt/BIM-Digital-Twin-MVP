@@ -263,6 +263,9 @@ _CAMERA_SIZE = (
     int(os.environ.get("TWIN_CAMERA_HEIGHT", "720")),
 )
 _SNAPSHOT_MIN_INTERVAL = 0.2
+# The lab's camera is mounted upside down in its enclosure. 0 or 180; the
+# rotation is done by the sensor, so it costs nothing per frame.
+_CAMERA_ROTATION = int(os.environ.get("TWIN_CAMERA_ROTATION", "180"))
 
 
 class CameraError(RuntimeError):
@@ -289,15 +292,19 @@ class Camera:
         self._last_at = 0.0
 
         try:
+            from libcamera import Transform
+
+            flip = int(_CAMERA_ROTATION % 360 == 180)
             self._cam = Picamera2()
-            self._cam.configure(self._cam.create_still_configuration(main={"size": size}))
+            self._cam.configure(self._cam.create_still_configuration(
+                main={"size": size}, transform=Transform(hflip=flip, vflip=flip)))
             self._cam.start()
         except Exception as exc:
             raise CameraError(f"cannot start camera: {exc}") from exc
 
         info = self._cam.camera_properties.get("Model", "unknown")
         self.model = str(info)
-        logger.info("Camera: %s at %dx%d", self.model, size[0], size[1])
+        logger.info("Camera: %s at %dx%d, rotated %d°", self.model, size[0], size[1], 180 * flip)
 
     def snapshot(self) -> bytes:
         """Return a JPEG frame, reusing the last one if very recent."""

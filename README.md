@@ -92,7 +92,8 @@ hardware, and the Overview page shows live readings:
   barometric pressure and humidity. Wire VIN to 3.3V (pin 1), GND to pin 6,
   SDA to pin 3 and SCL to pin 5. A BMP280 also works, without humidity.
 - **Raspberry Pi camera** via picamera2, shown as a still refreshed about once a
-  second.
+  second. The image is rotated 180° because the lab camera is mounted upside
+  down; set `TWIN_CAMERA_ROTATION=0` for an upright camera.
 
 `./setup.sh` enables I2C and installs picamera2; reboot once afterwards. The
 server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
@@ -108,9 +109,18 @@ allocated to it. Once a plug is initialised, allocate it with the **Station**
 picker on the Smart Plugs page or the **Smart plug** picker on the Assets page
 (one plug per station; picking a station that already has a plug replaces it).
 In the Digital Twin, stations with no plug are grey; allocated stations are
-green (idle or off, under 50 W), yellow (50–300 W) or red (over 300 W, or the
-plug is offline). Allocations are saved to `data/station_plugs.json` (override
-with `STATION_PLUGS_FILE`), so they survive a restart.
+red (plug offline), green (idle, 0–5 W), yellow (in use, over 5 W) or purple
+(plug online but switched off). Allocations are saved to `data/station_plugs.json`
+(override with `STATION_PLUGS_FILE`), so they survive a restart.
+
+**Edit** on the Digital Twin's *Power status* legend changes the in-use
+threshold and the colour of each status. The settings are saved on the Pi in
+`data/status_settings.json` (override with `STATUS_SETTINGS_FILE`), so every
+screen and the lab assistant use the same values; **Reset to defaults**
+restores the ones above. The **Labels** dropdown in the top-right corner of the
+3D view shows only the stations whose plugs are online (in use, idle, switched off), offline, or not
+allocated, and **Show every matching station** shows their labels without
+opening each table. That choice is remembered per browser.
 
 By default a station is one unit on one plug. Turning on **Split into
 components** (in the Digital Twin's station panel, or the **Split** switch on
@@ -143,7 +153,10 @@ set it up:
 3. That's it: the server re-reads the file, so no restart is needed.
 
 The Pi needs internet over its usual Wi-Fi to reach the API; phones on the
-hotspot do not. Requests are capped at 20 a minute across all users to stay
+hotspot do not. The chat header shows **Online** or **Offline** before anyone
+types: the Pi checks that the API answers (at most once a minute, using the
+provider's model list rather than the chat quota), and while it is offline the
+reason is shown and sending is disabled until **Check again** succeeds. Requests are capped at 20 a minute across all users to stay
 inside the free quota. To use another provider (OpenRouter, Hugging Face, or a
 local Ollama), change `ASSISTANT_BASE_URL` and `ASSISTANT_MODEL`; examples are
 in `pysim/assistant.env.example`. Settings can also be passed as environment
@@ -176,6 +189,11 @@ twin automatically. If it does not, browse to `http://10.42.0.1/`. The hotspot
 uses ordinary HTTP on port 80 so there is no port number to remember. This
 direct connection does not depend on the university network and normally will
 not provide internet access while connected.
+
+The site is laid out for phones as well as the Pi's screen. On narrow screens
+(700 px and below) the Assets and Smart Plugs tables become one card per row,
+controls are larger to tap, and opening a table in the Digital Twin zooms the
+3D view onto it (closing it zooms back out). Wider screens are unaffected.
 
 Press `Ctrl+C` to stop it. A normal Raspberry Pi shutdown also stops and removes
 the container cleanly. The container explicitly has no restart policy, so on its

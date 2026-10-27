@@ -30,6 +30,7 @@ import {
   type StationState,
 } from "../data/workstations";
 import { latestPlugs, onPlugs, type PlugStatus } from "../plugsClient";
+import { statusColour } from "../statusSettings";
 import {
   type Telemetry,
   latestTelemetry,
@@ -105,7 +106,8 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
   const allocated = states.filter((st) => st.plugCount > 0);
   const readings = allocated.filter((st) => st.powerW !== null);
   const totalW = readings.reduce((sum, st) => sum + (st.powerW ?? 0), 0);
-  const active = allocated.filter((st) => st.status === "on" || st.detail === "High draw").length;
+  const count = (status: StationState["status"]) => allocated.filter((st) => st.status === status).length;
+  const active = count("on");
   const offline = allocated.filter((st) => st.offlineCount > 0).length;
   const plugs = s?.plugs ?? [];
   const online = plugs.filter((p) => p.online).length;
@@ -131,7 +133,7 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
       value: allocated.length ? `${active}/${allocated.length}` : NO_VALUE,
       status: offline ? "warning" : "normal",
       sub: allocated.length
-        ? `${allocated.length - active - offline} idle · ${offline} offline`
+        ? `${count("idle")} idle · ${count("off")} off · ${offline} offline`
         : "No plugs allocated to stations",
     },
     {
@@ -365,10 +367,7 @@ function refreshTemperatureChart(root: HTMLElement, t: Telemetry): void {
 let topStations: StationState[] = [];
 
 function barColours(stations: StationState[]): string[] {
-  return stations.map((st) =>
-    st.status === "issue" ? getCssVar("--danger")
-      : st.status === "on" ? getCssVar("--warn")
-        : getCssVar("--ok"));
+  return stations.map((st) => statusColour(st.status));
 }
 
 function installPowerChart(root: HTMLElement): void {

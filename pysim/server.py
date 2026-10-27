@@ -8,6 +8,7 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/camera/snapshot.jpg    still frame from the Pi camera
   - /api/plugs[...]             Tasmota smart plugs over MQTT (pysim/plugs.py)
   - /api/assistant[/chat]       help chatbot via a hosted model (pysim/assistant.py)
+  - /api/settings/status        station status threshold and colours (pysim/status_settings.py)
 
 Hardware is read by pysim/sensors.py and is entirely optional: with no
 sensors attached (a cloud deploy, or a container without device
@@ -46,6 +47,7 @@ from urllib.parse import urlsplit
 import assistant
 import plugs
 import sensors
+import status_settings
 
 
 logger = logging.getLogger("pysim")
@@ -230,11 +232,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if path == "/api/plugs":
-            self._send_json(plugs.manager.status())
+            # Settings ride along with the 2 s poll, so a change made on
+            # one screen reaches every other screen within a poll.
+            self._send_json({**plugs.manager.status(),
+                             "status_settings": status_settings.current()})
+            return
+
+        if path == "/api/settings/status":
+            self._send_json(status_settings.current())
             return
 
         if path == "/api/assistant":
-            self._send_json(assistant.status())
+            # ?fresh=1 ("Check again" in the chat) re-checks the AI service.
+            self._send_json(assistant.status(fresh="fresh=1" in urlsplit(self.path).query))
             return
 
         if path.startswith("/api/plugs/jobs/"):
@@ -345,9 +355,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         else:
             self._send_json({"reply": reply})
 
+    def _status_settings(self) -> None:
+        body = self._read_json()
+        if body is None:
+            self._send_json({"error": "expected a JSON body"}, http.HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            self._send_json(status_settings.update(body))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
+        except OSError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.INTERNAL_SERVER_ERROR)
+
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0] == "/api/assistant/chat":
+        path = self.path.split("?", 1)[0]
+        if path == "/api/assistant/chat":
             self._assistant_chat()
+            return
+        if path == "/api/settings/status":
+            self._status_settings()
             return
         self._plug_action("POST")
 

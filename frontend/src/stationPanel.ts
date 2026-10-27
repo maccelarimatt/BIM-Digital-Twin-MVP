@@ -18,7 +18,6 @@ import {
   stationStates,
   targetLabel,
   type PlugState,
-  type StationState,
 } from "./data/workstations";
 import {
   allocatePlug,
@@ -145,13 +144,6 @@ export function mountStationPanel(
 // Rendering
 // ---------------------------------------------------------------------
 
-const STATUS_TEXT: Record<StationState["status"], string> = {
-  none: "No plug",
-  idle: "Idle / off",
-  on: "On",
-  issue: "Issue",
-};
-
 function esc(s: unknown): string {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -249,7 +241,7 @@ function plugCard(s: PlugStatus | null, p: PlugState, title: string, tag: string
         <span class="station-legend-swatch status-${p.status}" aria-hidden="true"></span>
         <div class="plug-card-title">
           <span><strong>${esc(title)}</strong>${tag ? ` <span class="plug-card-tag">${tag}</span>` : ""}</span>
-          <span class="muted">${esc(p.topic ? `${STATUS_TEXT[p.status]} · ${p.detail}` : "No plug allocated")}</span>
+          <span class="muted">${esc(p.topic ? `${p.detail}` : "No plug allocated")}</span>
         </div>
         ${controls}
       </div>

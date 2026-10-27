@@ -220,21 +220,21 @@ function render(root: HTMLElement): void {
     const e = p.energy ?? {};
     return `
       <tr data-topic="${esc(p.topic)}">
-        <td><span class="status-dot status-${p.online ? (on ? "normal" : "idle") : "critical"}"></span>
+        <td data-cell="status"><span class="status-dot status-${p.online ? (on ? "normal" : "idle") : "critical"}"></span>
             <span class="status-text">${p.online ? (on ? "On" : "Off") : "Offline"}</span></td>
-        <td><strong>${esc(p.name)}</strong>
+        <td data-cell="name"><strong>${esc(p.name)}</strong>
             <button class="link-btn" data-action="rename" title="Rename this plug">Rename</button></td>
-        <td>${stationSelect(s, p.topic)}</td>
-        <td><code>${esc(p.topic)}</code><div class="muted">${esc(p.ip ?? "—")}</div></td>
-        <td><label class="switch" title="${on ? "Switch off" : "Switch on"}">
+        <td data-cell="station" data-label="Station">${stationSelect(s, p.topic)}</td>
+        <td data-cell="topic"><code>${esc(p.topic)}</code><div class="muted">${esc(p.ip ?? "—")}</div></td>
+        <td data-cell="power"><label class="switch" title="${on ? "Switch off" : "Switch on"}">
               <input type="checkbox" data-action="power" ${on ? "checked" : ""} ${p.online ? "" : "disabled"}>
               <span class="switch-slider"></span></label></td>
-        <td class="power-cell">${fmt(e.Power, 0, "W")}</td>
-        <td class="power-cell">${fmt(e.Voltage, 0, "V")}</td>
-        <td class="power-cell">${fmt(e.Current, 3, "A")}</td>
-        <td class="power-cell">${fmt(e.Today, 3, "kWh")}</td>
-        <td class="power-cell">${p.signal == null ? "—" : `${p.signal}<span class="unit">%</span>`}</td>
-        <td>${p.online ? "" : `<button class="link-btn" data-action="forget">Remove</button>`}</td>
+        <td class="power-cell" data-cell="reading" data-label="Load">${fmt(e.Power, 0, "W")}</td>
+        <td class="power-cell" data-cell="reading" data-label="Voltage">${fmt(e.Voltage, 0, "V")}</td>
+        <td class="power-cell" data-cell="reading" data-label="Current">${fmt(e.Current, 3, "A")}</td>
+        <td class="power-cell" data-cell="reading" data-label="Today">${fmt(e.Today, 3, "kWh")}</td>
+        <td class="power-cell" data-cell="reading" data-label="Signal">${p.signal == null ? "—" : `${p.signal}<span class="unit">%</span>`}</td>
+        <td data-cell="actions">${p.online ? "" : `<button class="link-btn" data-action="forget">Remove</button>`}</td>
       </tr>`;
   }).join("");
 }

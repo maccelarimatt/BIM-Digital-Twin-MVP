@@ -4,8 +4,11 @@
  * Polls /api/plugs (pysim/plugs.py) and fans the result out to every
  * page that needs it: the plugs page, the station overlays and station
  * panel on the twin, the assets table and the overview. A failed poll keeps the last good
- * data and marks it stale rather than blanking every page.
+ * data and marks it stale rather than blanking every page. Each poll also
+ * carries the shared status threshold and colours (statusSettings.ts).
  */
+
+import { applyStatusSettings, type StatusSettings } from "./statusSettings";
 
 export interface Energy {
   Power?: number;
@@ -41,6 +44,8 @@ export interface PlugStatus {
   stations: Record<string, string>;
   /** Stations split into their four instruments. */
   split: string[];
+  /** Shared status threshold and colours; absent from older servers. */
+  status_settings?: StatusSettings;
 }
 
 const POLL_MS = 2000;
@@ -80,6 +85,8 @@ export async function refreshPlugs(): Promise<void> {
   try {
     latest = await api<PlugStatus>("GET", "/api/plugs");
     latest.split ??= [];
+    // Before the listeners run, so every page colours with the same values.
+    applyStatusSettings(latest.status_settings);
     stale = false;
     applyPendingPower(latest);
   } catch {
@@ -124,6 +131,15 @@ export async function setPlugPower(topic: string, on: boolean): Promise<void> {
   const state = on ? "ON" : "OFF";
   await api("POST", `/api/plugs/${encodeURIComponent(topic)}/power`, { state });
   pendingPower.set(topic, { state, until: Date.now() + PENDING_POWER_MS });
+  await refreshPlugs();
+}
+
+/** Change the status threshold and/or colours for every screen, or
+ * restore the defaults with `{ reset: true }`. */
+export async function saveStatusSettings(
+  update: Partial<StatusSettings> | { reset: true },
+): Promise<void> {
+  applyStatusSettings(await api<StatusSettings>("POST", "/api/settings/status", update));
   await refreshPlugs();
 }
 

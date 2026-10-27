@@ -7,6 +7,11 @@
  * model; the API key never reaches the browser. The assistant only reads
  * and explains: it cannot switch plugs or change settings.
  *
+ * The header says whether the assistant is online (the Pi can reach the AI
+ * service) before anyone types; while offline, sending is disabled and the
+ * reason is shown above the message box. The status is re-checked every
+ * 30 s while the panel is open.
+ *
  * The conversation lives in memory for this tab only. Replies are model
  * output, so they are escaped and only a small subset of Markdown (bold,
  * inline code, lists, paragraphs) is turned into HTML.
@@ -16,7 +21,11 @@ import { api } from "./plugsClient";
 import { currentRoute, type Route } from "./router";
 
 interface AssistantStatus {
+  /** Configured with an API key (or a local model). */
   available: boolean;
+  /** The AI service answered the Pi's last check. Absent from servers
+   * that predate the check, which are then treated as online. */
+  online?: boolean;
   model: string;
   provider: string;
   error: string | null;
@@ -44,10 +53,14 @@ const SUGGESTIONS = [
 
 /** Turns sent per request; matches MAX_MESSAGES in pysim/assistant.py. */
 const HISTORY_SENT = 12;
+/** How often the open panel re-checks whether the assistant is online. */
+const STATUS_POLL_MS = 30_000;
 
 export function mountAssistant(host: HTMLElement): void {
   const history: Message[] = [];
   let busy = false;
+  let online = false;
+  let statusTimer: number | undefined;
 
   host.id = "assistant";
   host.innerHTML = `
@@ -60,12 +73,22 @@ export function mountAssistant(host: HTMLElement): void {
       <header class="assistant-head">
         <div>
           <strong>Lab assistant</strong>
-          <span class="assistant-sub">Checking…</span>
+          <span class="assistant-sub">
+            <span class="assistant-state" data-state="checking" role="status">
+              <span class="assistant-state-dot" aria-hidden="true"></span>
+              <span class="assistant-state-text">Checking…</span>
+            </span>
+            <span class="assistant-model"></span>
+          </span>
         </div>
         <button class="link-btn" type="button" data-action="clear" title="Start a new conversation">New chat</button>
         <button class="assistant-close" type="button" data-action="close" aria-label="Close the assistant">×</button>
       </header>
       <div class="assistant-log" aria-live="polite"></div>
+      <div class="assistant-offline" hidden>
+        <span class="assistant-offline-text"></span>
+        <button class="link-btn" type="button" data-action="recheck">Check again</button>
+      </div>
       <form class="assistant-form">
         <textarea rows="1" maxlength="2000" placeholder="Ask a question…"
                   aria-label="Message the lab assistant"></textarea>
@@ -76,7 +99,11 @@ export function mountAssistant(host: HTMLElement): void {
 
   const launch = host.querySelector<HTMLButtonElement>(".assistant-launch")!;
   const panel = host.querySelector<HTMLElement>(".assistant-panel")!;
-  const sub = host.querySelector<HTMLElement>(".assistant-sub")!;
+  const state = host.querySelector<HTMLElement>(".assistant-state")!;
+  const stateText = host.querySelector<HTMLElement>(".assistant-state-text")!;
+  const modelText = host.querySelector<HTMLElement>(".assistant-model")!;
+  const offline = host.querySelector<HTMLElement>(".assistant-offline")!;
+  const offlineText = host.querySelector<HTMLElement>(".assistant-offline-text")!;
   const log = host.querySelector<HTMLElement>(".assistant-log")!;
   const form = host.querySelector<HTMLFormElement>(".assistant-form")!;
   const input = form.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -86,42 +113,57 @@ export function mountAssistant(host: HTMLElement): void {
     panel.hidden = !open;
     launch.hidden = open;
     launch.setAttribute("aria-expanded", String(open));
+    window.clearInterval(statusTimer);
+    statusTimer = undefined;
     if (open) {
+      if (!history.length) renderEmpty();
       void refreshStatus();
+      statusTimer = window.setInterval(() => {
+        if (!document.hidden) void refreshStatus();
+      }, STATUS_POLL_MS);
       input.focus();
     } else {
       launch.focus();
     }
   };
 
-  async function refreshStatus(): Promise<void> {
-    try {
-      const s = await api<AssistantStatus>("GET", "/api/assistant");
-      sub.textContent = s.available ? `${s.model} · ${s.provider}` : "Not set up yet";
-      if (!s.available && !history.length) {
-        renderEmpty(s.error ?? "The assistant is not configured.");
-        return;
-      }
-    } catch {
-      sub.textContent = "Unavailable";
-      if (!history.length) {
-        renderEmpty("This server has no assistant. Start the site with ./run.sh --no-docker.");
-        return;
-      }
-    }
-    if (!history.length) renderEmpty(null);
+  /** Show online/offline in the header and allow sending only when online. */
+  function setState(next: "checking" | "online" | "offline", problem: string | null = null): void {
+    online = next === "online";
+    state.dataset.state = next;
+    stateText.textContent = next === "checking" ? "Checking…" : online ? "Online" : "Offline";
+    offline.hidden = next !== "offline";
+    offlineText.textContent = problem ?? "";
+    input.disabled = next === "offline";
+    input.placeholder = next === "offline" ? "The assistant is offline" : "Ask a question…";
+    send.disabled = busy || !online;
+    log.querySelectorAll<HTMLButtonElement>(".assistant-chip").forEach((c) => (c.disabled = !online));
   }
 
-  function renderEmpty(problem: string | null): void {
+  async function refreshStatus(fresh = false): Promise<void> {
+    if (fresh) setState("checking");
+    try {
+      const s = await api<AssistantStatus>("GET", `/api/assistant${fresh ? "?fresh=1" : ""}`);
+      modelText.textContent = s.available ? `${s.model} · ${s.provider}` : "Not set up yet";
+      if (!s.available) setState("offline", s.error ?? "The assistant is not configured.");
+      else if (s.online === false) setState("offline", s.error ?? "The AI service cannot be reached.");
+      else setState("online");
+    } catch {
+      modelText.textContent = "";
+      setState("offline", "This server has no assistant. Start the site with ./run.sh --no-docker.");
+    }
+  }
+
+  function renderEmpty(): void {
     log.innerHTML = `
       <div class="assistant-msg assistant-msg-bot">
         <p>Hi! I can tell you how the lab is doing, using live readings from the
            sensor and smart plugs, and explain how to do things on this site.</p>
-        ${problem ? `<p class="assistant-problem">${escapeHtml(problem)}</p>` : ""}
       </div>
-      ${problem ? "" : `<div class="assistant-suggestions">
-        ${SUGGESTIONS.map((q) => `<button class="assistant-chip" type="button">${escapeHtml(q)}</button>`).join("")}
-      </div>`}
+      <div class="assistant-suggestions">
+        ${SUGGESTIONS.map((q) => `<button class="assistant-chip" type="button"
+          ${online ? "" : "disabled"}>${escapeHtml(q)}</button>`).join("")}
+      </div>
     `;
   }
 
@@ -142,7 +184,7 @@ export function mountAssistant(host: HTMLElement): void {
 
   async function ask(question: string): Promise<void> {
     question = question.trim();
-    if (!question || busy) return;
+    if (!question || busy || !online) return;
     busy = true;
     send.disabled = true;
     input.value = "";
@@ -163,9 +205,11 @@ export function mountAssistant(host: HTMLElement): void {
       // Drop the unanswered question so a retry does not send it twice.
       history.pop();
       append("error", (err as Error).message);
+      // The failure may mean the AI service just went offline.
+      void refreshStatus();
     } finally {
       busy = false;
-      send.disabled = false;
+      send.disabled = !online;
       input.focus();
     }
   }
@@ -182,8 +226,10 @@ export function mountAssistant(host: HTMLElement): void {
     if (action === "close") setOpen(false);
     if (action === "clear") {
       history.length = 0;
+      renderEmpty();
       void refreshStatus();
     }
+    if (action === "recheck") void refreshStatus(true);
     const chip = target.closest<HTMLButtonElement>(".assistant-chip");
     if (chip) void ask(chip.textContent ?? "");
   });

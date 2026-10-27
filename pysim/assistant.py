@@ -32,6 +32,7 @@ from pathlib import Path
 
 import plugs
 import sensors
+import status_settings
 
 
 logger = logging.getLogger("pysim.assistant")
@@ -56,9 +57,12 @@ REQUEST_TIMEOUT_S = 45
 RATE_LIMIT = 20            # requests ...
 RATE_WINDOW_S = 60         # ... per this many seconds
 
-# Mirrors POWER_STATUS_THRESHOLDS in frontend/src/data/workstations.ts.
-IDLE_BELOW_W = 50
-ISSUE_ABOVE_W = 300
+# How long a reachability check of the AI service is trusted. Checks list
+# the provider's models, which does not use the chat quota.
+ONLINE_CHECK_TTL_S = 60
+ONLINE_CHECK_TIMEOUT_S = 6
+# A forced re-check ("Check again") still reuses a result this recent.
+ONLINE_RECHECK_MIN_S = 5
 
 COMPONENT_LABELS = {
     "multimeter": "multimeter",
@@ -107,8 +111,7 @@ def _settings() -> dict[str, str]:
     return {k: os.environ.get(k) or from_file.get(k) or v for k, v in DEFAULTS.items()}
 
 
-def status() -> dict:
-    """What the chat panel needs to know. Never includes the key."""
+def _config_status() -> dict:
     cfg = _settings()
     configured = bool(cfg["ASSISTANT_API_KEY"]) or _is_local(cfg["ASSISTANT_BASE_URL"])
     return {
@@ -118,6 +121,57 @@ def status() -> dict:
         "error": None if configured else
             f"No API key set. Add ASSISTANT_API_KEY to {CONFIG_FILE.name} on the Pi.",
     }
+
+
+def status(fresh: bool = False) -> dict:
+    """What the chat panel needs to know, including whether the AI service
+    can be reached right now (so the panel can say so before anyone types).
+    `fresh` re-checks instead of trusting the last minute's result. Never
+    includes the key."""
+    s = _config_status()
+    s["online"] = False
+    if s["available"]:
+        s["online"], s["error"] = _connectivity(_settings(), fresh)
+    return s
+
+
+# (config the result is for, checked at, online, reason when offline)
+_online_lock = threading.Lock()
+_online: tuple[tuple[str, str], float, bool, str | None] = (("", ""), 0.0, False, None)
+
+
+def _note_online(cfg: dict[str, str], online: bool, reason: str | None) -> None:
+    global _online
+    _online = ((cfg["ASSISTANT_BASE_URL"], cfg["ASSISTANT_API_KEY"]), time.monotonic(), online, reason)
+
+
+def _connectivity(cfg: dict[str, str], fresh: bool = False) -> tuple[bool, str | None]:
+    """(online, reason) from a cached check of the provider's model list."""
+    key = (cfg["ASSISTANT_BASE_URL"], cfg["ASSISTANT_API_KEY"])
+    ttl = ONLINE_RECHECK_MIN_S if fresh else ONLINE_CHECK_TTL_S
+    # One check at a time; others wait for its answer rather than repeat it.
+    with _online_lock:
+        if _online[0] == key and time.monotonic() - _online[1] < ttl:
+            return _online[2], _online[3]
+        req = urllib.request.Request(cfg["ASSISTANT_BASE_URL"].rstrip("/") + "/models",
+                                     headers=_headers(cfg))
+        try:
+            with urllib.request.urlopen(req, timeout=ONLINE_CHECK_TIMEOUT_S):
+                pass
+            _note_online(cfg, True, None)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                _note_online(cfg, False, "The API key was rejected. Check ASSISTANT_API_KEY on the Pi.")
+            else:
+                # The service answered, so it is reachable; chat reports the detail.
+                _note_online(cfg, True, None)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            _note_online(cfg, False, _UNREACHABLE)
+        return _online[2], _online[3]
+
+
+_UNREACHABLE = ("Could not reach the AI service. The Pi needs internet "
+                "access over its usual Wi-Fi for the assistant to work.")
 
 
 def _is_local(base_url: str) -> bool:
@@ -160,16 +214,15 @@ def _target_name(target: str) -> str:
 
 
 def _target_status(plug: dict | None) -> str:
+    # Mirrors plugState() in frontend/src/data/workstations.ts.
     if plug is None or not plug["online"]:
         return "ISSUE: plug offline"
     if plug["power"] == "OFF":
-        return "idle (switched off)"
+        return "switched off"
     w = (plug.get("energy") or {}).get("Power")
     if not isinstance(w, (int, float)):
         return "on, no power reading"
-    if w > ISSUE_ABOVE_W:
-        return f"ISSUE: high draw, {w:.0f} W (over {ISSUE_ABOVE_W} W)"
-    return f"{'idle' if w < IDLE_BELOW_W else 'in use'}, {w:.0f} W"
+    return f"{'in use' if w > status_settings.current()['in_use_above_w'] else 'idle'}, {w:.0f} W"
 
 
 def snapshot() -> str:
@@ -247,11 +300,12 @@ Pages (tabs along the top):
 - Digital Twin: 3D model of the lab. Click a table label to show its six
   stations, then click a station (or choose it in the "Station" dropdown in
   the sidebar) to open its panel: live readings for its plug(s), on/off
-  switches, a plug picker, and the "Split into components" toggle.
-
-Station colours: grey = no plug allocated (no data); green = idle or
-switched off (under {IDLE_BELOW_W} W); yellow = in use ({IDLE_BELOW_W}-{ISSUE_ABOVE_W} W); red =
-issue (over {ISSUE_ABOVE_W} W, or the plug is offline).
+  switches, a plug picker, and the "Split into components" toggle. The
+  "Labels" dropdown in the top-right corner of the 3D view shows only
+  stations with online plugs (in use, idle or switched off), offline plugs
+  or no plug; "Show every matching station" shows their labels without
+  opening each table. "Edit" on the sidebar's "Power status" legend changes
+  the in-use threshold and colours for every screen.
 
 Splitting a station: by default a station is one unit on one plug. Turning
 on "Split into components" (Digital Twin station panel or the Split switch
@@ -317,9 +371,19 @@ How to answer:
 """.strip()
 
 
+def _colour_guide() -> str:
+    """The legend as currently customised on the Digital Twin page."""
+    w = status_settings.current()["in_use_above_w"]
+    name = status_settings.colour_name
+    return (f"Station colours (customisable on the Digital Twin page): "
+            f"{name('none')} = no plug allocated (no data); {name('offline')} = plug "
+            f"offline; {name('idle')} = idle (on, 0-{w:g} W); {name('on')} = in use "
+            f"(over {w:g} W); {name('off')} = switched off.")
+
+
 def _system_prompt(page: str) -> str:
     where = f"The user is currently on the {page} page.\n\n" if page else ""
-    return f"{GUIDE}\n\n{RULES}\n\n{where}LIVE LAB SNAPSHOT:\n{snapshot()}"
+    return f"{GUIDE}\n\n{_colour_guide()}\n\n{RULES}\n\n{where}LIVE LAB SNAPSHOT:\n{snapshot()}"
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +422,9 @@ def _clean_messages(messages: object) -> list[dict]:
 def chat(messages: object, page: str = "") -> str:
     history = _clean_messages(messages)
     cfg = _settings()
-    if not status()["available"]:
-        raise AssistantError(status()["error"])
+    config = _config_status()
+    if not config["available"]:
+        raise AssistantError(config["error"])
     _check_rate()
 
     body = json.dumps({
@@ -375,21 +440,24 @@ def chat(messages: object, page: str = "") -> str:
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as res:
             data = json.loads(res.read().decode("utf-8"))
+        _note_online(cfg, True, None)
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300]
         logger.warning("Assistant API returned %d: %s", exc.code, detail)
+        _note_online(cfg, exc.code != 401, None if exc.code != 401 else
+                     "The API key was rejected. Check ASSISTANT_API_KEY on the Pi.")
         raise AssistantError({
             401: "The API key was rejected. Check ASSISTANT_API_KEY on the Pi.",
             403: "The API key is not allowed to use this model.",
             404: f"The model \"{cfg['ASSISTANT_MODEL']}\" is not offered by "
-                 f"{status()['provider']}. Set ASSISTANT_MODEL on the Pi to one it has"
+                 f"{config['provider']}. Set ASSISTANT_MODEL on the Pi to one it has"
                  + _model_suggestions(cfg) + ".",
             429: "The free API quota is used up for now. Please try again shortly.",
         }.get(exc.code, f"The AI service returned an error ({exc.code}).")) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         logger.warning("Assistant API unreachable: %s", exc)
-        raise AssistantError("Could not reach the AI service. The Pi needs internet "
-                             "access over its usual Wi-Fi for the assistant to work.") from exc
+        _note_online(cfg, False, _UNREACHABLE)
+        raise AssistantError(_UNREACHABLE) from exc
     except ValueError as exc:
         raise AssistantError("The AI service sent an unreadable reply.") from exc
 

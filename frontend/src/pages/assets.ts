@@ -35,13 +35,6 @@ interface AssetsState {
 
 const STATE: AssetsState = { filter: "all", row: "all", query: "" };
 
-const STATUS_DOT: Record<StationState["status"], string> = {
-  none: "idle",
-  idle: "normal",
-  on: "warning",
-  issue: "critical",
-};
-
 let mounted = false;
 
 export function mountAssetsPage(root: HTMLElement): void {
@@ -150,41 +143,41 @@ function renderTable(root: HTMLElement, s: PlugStatus | null, states: StationSta
 
   tbody.innerHTML = rows.map((st) => `
     <tr data-station="${st.station.id}" class="${st.split ? "split-parent" : ""}">
-      <td>
-        <span class="status-dot status-${STATUS_DOT[st.status]}" title="${escapeHtml(st.detail)}"></span>
+      <td data-cell="status">
+        <span class="status-dot ws-${st.status}" title="${escapeHtml(st.detail)}"></span>
         <span class="status-text">${escapeHtml(st.detail)}</span>
       </td>
-      <td>${escapeHtml(st.station.label)} <code class="muted">${st.station.id}</code></td>
-      <td>${escapeHtml(st.station.row)}</td>
-      <td>
+      <td data-cell="name">${escapeHtml(st.station.label)} <code class="muted">${st.station.id}</code></td>
+      <td data-cell="position" data-label="Position">${escapeHtml(st.station.row)}</td>
+      <td data-cell="split" data-label="Split">
         <label class="switch" title="${st.split ? "Use one plug for the whole station" : "Give each instrument its own plug"}">
           <input type="checkbox" data-action="split" ${st.split ? "checked" : ""}
                  aria-label="Split ${escapeHtml(st.station.label)} into its four instruments">
           <span class="switch-slider"></span>
         </label>
       </td>
-      <td>${st.split
+      <td data-cell="plug" data-label="Smart plug">${st.split
         ? `<span class="muted">${st.plugCount} of 4 instrument plugs</span>`
         : plugSelect(s, st)}</td>
       ${powerCell(st, st.plugCount > 0)}
     </tr>
     ${st.split ? st.components.map((c) => `
       <tr class="split-child" data-station="${st.station.id}">
-        <td>
-          <span class="status-dot status-${STATUS_DOT[c.status]}" title="${escapeHtml(c.detail)}"></span>
+        <td data-cell="status">
+          <span class="status-dot ws-${c.status}" title="${escapeHtml(c.detail)}"></span>
           <span class="status-text">${escapeHtml(c.detail)}</span>
         </td>
-        <td class="split-child-label">${escapeHtml(c.component.label)}</td>
-        <td></td>
-        <td></td>
-        <td>${plugSelect(s, c)}</td>
+        <td class="split-child-label" data-cell="name">${escapeHtml(c.component.label)}</td>
+        <td data-cell="position"></td>
+        <td data-cell="split"></td>
+        <td data-cell="plug" data-label="Smart plug">${plugSelect(s, c)}</td>
         ${powerCell(c, !!c.topic)}
       </tr>`).join("") : ""}
   `).join("");
 }
 
 function powerCell(p: PlugState, hasPlug: boolean): string {
-  return `<td class="power-cell">${p.powerW === null
+  return `<td class="power-cell" data-cell="power">${p.powerW === null
     ? `<span class="muted">${hasPlug ? "No data" : "—"}</span>`
     : `${Math.round(p.powerW)} <span class="unit">W</span>`}</td>`;
 }
