@@ -50,13 +50,15 @@ cd "$REPO_DIR"
 printf '==> Updating package lists\n'
 sudo apt-get update -qq
 
-printf '\n==> Installing base packages (curl, ca-certificates, git, python3, NetworkManager)\n'
+printf '\n==> Installing base packages (curl, ca-certificates, git, python3, numpy, OpenCV, NetworkManager)\n'
 sudo apt-get install -y --no-install-recommends \
   curl \
   ca-certificates \
   gnupg \
   git \
   python3 \
+  python3-numpy \
+  python3-opencv \
   python3-venv \
   network-manager
 

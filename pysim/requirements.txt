@@ -1,6 +1,8 @@
-# pysim now serves the built frontend bundle over HTTP only.
-# The WebSocket simulator has been removed; there are no runtime
-# Python dependencies beyond the standard library.
+# Runtime Python dependencies for pysim/server.py, used by the Dockerfile.
+# On the Pi, setup.sh installs the same packages from apt instead.
 #
-# This file is kept so the Dockerfile / render.yaml don't have to
-# special-case a missing requirements.txt.
+# numpy: VLC room waveform analysis and position model (pysim/vlc*.py).
+# opencv-python-headless: camera people tracking (pysim/vlc_people.py);
+#   optional, the rest of the site runs without it.
+numpy>=1.24
+opencv-python-headless>=4.10,<5

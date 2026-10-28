@@ -1701,3 +1701,168 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   .legend-editor-row input[type="color"] { width: 40px; height: 30px; }
   .assistant-chip { padding: 10px 12px; font-size: 14px; }
 }
+
+/* ------------------------------------------------------------------ */
+/* 6. TWIN CHOOSER + VLC ROOM (site.ts, pages/sensing.ts, pages/room.ts) */
+/* ------------------------------------------------------------------ */
+
+.site-chooser {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  padding: 32px 16px;
+  background: var(--bg);
+}
+.site-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 300px));
+  gap: 16px;
+}
+@media (max-width: 700px) { .site-options { grid-template-columns: minmax(0, 1fr); width: 100%; } }
+.site-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  padding: 20px 22px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent-line);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: background 100ms, border-color 100ms;
+}
+.site-option:hover:not(:disabled) { background: var(--card-bg-hover); border-color: var(--border-strong); }
+.site-option:disabled { cursor: not-allowed; opacity: 0.6; border-top-color: var(--border-strong); }
+.site-option-title { font-size: 20px; font-weight: 700; }
+.site-option-summary { font-size: 14px; color: var(--text-dim); line-height: 1.5; }
+.switch-site { white-space: nowrap; }
+
+/* Sensing page */
+.page-sensing .vlc-card { margin-bottom: 16px; }
+.page-sensing .grid-2 > .vlc-card { margin-bottom: 0; }
+:root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 1200px) {
+  :root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  :root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.vlc-receivers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 18px 18px;
+}
+.vlc-receivers > .empty-state { grid-column: 1 / -1; }
+@media (max-width: 900px) { .vlc-receivers { grid-template-columns: minmax(0, 1fr); } }
+.vlc-rx { border: 1px solid var(--border); padding: 12px 14px; background: var(--bg-elevated); }
+.vlc-rx-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.vlc-rx-meta { font-size: 12px; color: var(--muted); margin: 2px 0 8px; overflow-wrap: anywhere; }
+.vlc-ch { padding: 8px 0; border-top: 1px solid var(--border); }
+.vlc-ch-head { display: flex; justify-content: space-between; font-size: 13px; }
+.vlc-ch-name { font-weight: 600; letter-spacing: 0.06em; color: var(--text-dim); }
+.vlc-ch-mv { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+.vlc-wave { display: block; width: 100%; height: 56px; margin: 6px 0 4px; }
+.vlc-ch-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.vlc-warn { color: var(--warn); font-weight: 600; }
+.vlc-ch-poor .vlc-ch-name::after { content: " · gaps"; color: var(--warn); letter-spacing: 0; font-weight: 500; }
+.vlc-ch-unfitted { opacity: 0.6; }
+
+.vlc-leds td { padding: 8px 16px; }
+.vlc-leds .muted-row td { opacity: 0.6; }
+.vlc-leds th.num { text-align: right; }
+.vlc-led-form { display: flex; gap: 6px; align-items: center; }
+.vlc-led-form .vlc-hz { min-width: 0; width: 90px; }
+.vlc-led-error { margin: 0; padding: 10px 18px 14px; color: var(--danger); font-size: 13px; }
+.vlc-led-error[hidden] { display: none; }
+
+.vlc-pos { padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.vlc-pos .info-row { padding: 4px 0; }
+.vlc-pos .muted, .vlc-pred.muted, .vlc-pred .muted { color: var(--muted); font-size: 13px; }
+.vlc-text { margin: 0; color: var(--text-dim); line-height: 1.55; font-size: 13px; }
+.vlc-scope { margin: 0; color: var(--muted); font-size: 12px; font-style: italic; }
+.vlc-job { display: flex; gap: 10px; align-items: center; padding: 10px 12px;
+           border: 1px solid var(--border); background: var(--accent-soft); }
+.vlc-spinner {
+  flex: none;
+  width: 16px; height: 16px;
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: vlc-spin 0.9s linear infinite;
+}
+@keyframes vlc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .vlc-spinner { animation: none; } }
+.vlc-last { padding: 8px 12px; border: 1px solid var(--border); border-left-width: 3px; font-size: 13px; }
+.vlc-last.ok { border-left-color: var(--ok); color: var(--text-dim); }
+.vlc-last.err { border-left-color: var(--danger); color: var(--danger); }
+.vlc-steps { margin: 4px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 14px; }
+.vlc-steps > li { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.vlc-steps > li::marker { font-weight: 700; color: var(--accent); }
+.vlc-steps > li.done::marker { color: var(--ok); }
+.vlc-step-head { display: flex; gap: 8px; align-items: center; }
+.vlc-marks { width: 100%; border-collapse: collapse; font-size: 13px; }
+.vlc-marks th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+                color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.vlc-marks td { padding: 6px; border-bottom: 1px solid var(--border); }
+.vlc-marks .num { text-align: right; font-variant-numeric: tabular-nums; }
+.vlc-mark-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.vlc-mark-actions .btn { padding: 4px 10px; font-size: 12px; }
+.vlc-session-form { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.vlc-session-form input { min-width: 0; width: 90px; margin: 0 4px; }
+.vlc-new-session summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.vlc-new-session[open] { display: flex; flex-direction: column; gap: 8px; }
+
+.vlc-pred { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; width: 100%; }
+.vlc-pred-label { font-size: 22px; font-weight: 700; color: var(--text); }
+.vlc-score { display: grid; grid-template-columns: 90px 1fr 40px; gap: 8px; align-items: center; font-size: 13px; }
+.vlc-score .num { text-align: right; font-variant-numeric: tabular-nums; }
+.vlc-score-bar { height: 6px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.vlc-score-bar > span { display: block; height: 100%; background: #22d3ee; }
+
+/* Digital Twin: room labels and toggles */
+.room-toggles { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.room-toggles label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.vlc-label {
+  padding: 2px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--card-bg) 88%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text);
+  pointer-events: none;
+}
+.vlc-label-led { border-color: #b8901f; }
+.vlc-label-mark { color: var(--accent); font-weight: 600; }
+.vlc-label-pred { border-color: #22d3ee; font-weight: 700; font-size: 12px; }
+@media (max-width: 700px) {
+  .vlc-label { font-size: 10px; }
+  .switch-site { padding: 4px 8px; font-size: 12px; }
+}
+
+/* VLC room camera (roomCamera.ts): the IMX477 stream is 4:3. */
+.vlc-camera-frame { aspect-ratio: 4 / 3; }
+.room-camera .vlc-camera-frame { margin: 8px 0 0; }
+
+/* Camera people tracking and its comparison with light sensing */
+.vlc-tracking { padding: 0 18px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.vlc-tracking .muted, #room-compare.muted, .vlc-compare-note { color: var(--muted); font-size: 13px; }
+.vlc-tracking .info-row, #room-compare .info-row { padding: 4px 0; font-size: 13px; }
+.vlc-tracking-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.vlc-label-camera { border-color: #f97316; font-weight: 600; }
+.vlc-tracking .info-row, #room-compare .info-row { gap: 12px; }
+#room-compare .info-val, .vlc-tracking .info-val { text-align: right; }

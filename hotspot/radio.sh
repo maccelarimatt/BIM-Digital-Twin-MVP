@@ -42,6 +42,13 @@ readonly NFT_TABLE="bidvest_twin_isolation"
 readonly HOTSPOT_SSID="${HOTSPOT_SSID:-BidvestTwinLab}"
 readonly HOTSPOT_PASSWORD="${HOTSPOT_PASSWORD:-BidvestTwin}"
 readonly HOTSPOT_ADDRESS="${HOTSPOT_ADDRESS:-10.42.0.1}"
+# Optional second address on the hotspot interface (CIDR), for a device with
+# a fixed address from another network: the LightNet-Sense camera Pi keeps
+# 192.168.1.50 with gateway 192.168.1.1, so HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24.
+readonly HOTSPOT_EXTRA_ADDRESS="${HOTSPOT_EXTRA_ADDRESS:-}"
+# Set to 1 to hold the client on its current access point while the hotspot
+# runs (see pin_access_point). Off by default; the VLC room uses it.
+readonly HOTSPOT_PIN_CLIENT="${HOTSPOT_PIN_CLIENT:-0}"
 
 die() {
   printf 'Error: %s\n' "$*" >&2
@@ -111,14 +118,18 @@ band_lock() {
   # band-restore and wipes $STATE_DIR) cannot leave it saved on disk.
   install -d -m 0755 "$STATE_DIR"
   if [[ ! -f "$STATE_DIR/band-lock" ]]; then
-    printf '%s\n%s\n' "$con" "$(nmcli -g 802-11-wireless.band connection show "$con")" \
+    printf '%s\n%s\n%s\n' "$con" "$(nmcli -g 802-11-wireless.band connection show "$con")" \
+      "$(nmcli -g 802-11-wireless.bssid connection show "$con" | sed 's/\\:/:/g')" \
       > "$STATE_DIR/band-lock"
   fi
   nmcli connection modify --temporary "$con" 802-11-wireless.band bg
 
   local freq
   freq="$(client_freq)"
-  [[ -n "$freq" ]] && (( freq < 3000 )) && return 0
+  if [[ -n "$freq" ]] && (( freq < 3000 )); then
+    pin_access_point "$con"
+    return 0
+  fi
   printf 'Moving "%s" to its 2.4 GHz access point (a brief reconnect)...\n' "$con"
   # With an AP on the radio the firmware stays pinned to the current
   # channel and cannot even scan for 2.4 GHz access points, so drop the AP
@@ -134,15 +145,40 @@ band_lock() {
     nmcli --wait 60 connection up "$con" >/dev/null || true
     die "\"$con\" has no reachable 2.4 GHz access point; the plugs cannot use a 5 GHz hotspot."
   fi
+  pin_access_point "$con"
+}
+
+# Hold the client on the access point it is using while the hotspot runs.
+# A roam moves the shared radio to another channel, and the background scans
+# NetworkManager runs to find roaming candidates take it off-channel; either
+# leaves the hotspot listing its clients but passing no traffic. With a BSSID
+# set, NetworkManager neither roams nor background-scans. Temporary, like the
+# band pin, and undone by band_restore.
+pin_access_point() {
+  local con=$1 bssid current
+  [[ "$HOTSPOT_PIN_CLIENT" == 1 ]] || return 0
+  bssid="$(iw dev "$WIFI_INTERFACE" link 2>/dev/null | awk '/^Connected to/ { print toupper($3); exit }')"
+  [[ -n "$bssid" ]] || return 0
+  current="$(nmcli -g 802-11-wireless.bssid connection show "$con" | sed 's/\\:/:/g')"
+  [[ "${current^^}" == "$bssid" ]] && return 0
+  nmcli connection modify --temporary "$con" 802-11-wireless.bssid "$bssid"
+  # The pin takes effect on (re)activation. Reconnecting to the same access
+  # point is brief and keeps the channel; with the hotspot already up it
+  # waits for the next reconnect instead, rather than disturb it.
+  if ! iface_exists "$AP_INTERFACE"; then
+    printf 'Holding "%s" on access point %s while the hotspot runs (a brief reconnect)...\n' "$con" "$bssid"
+    nmcli --wait 60 connection up "$con" >/dev/null || true
+  fi
 }
 
 band_restore() {
   [[ -f "$STATE_DIR/band-lock" ]] || return 0
-  local con band
-  { read -r con; read -r band; } < "$STATE_DIR/band-lock"
+  local con band bssid=""
+  { read -r con; read -r band; read -r bssid || true; } < "$STATE_DIR/band-lock"
   # Only the saved profile changes; the live link is left alone, so the Pi
   # stays connected and returns to 5 GHz the next time it reconnects.
-  nmcli connection modify "$con" 802-11-wireless.band "$band" 2>/dev/null || true
+  nmcli connection modify "$con" 802-11-wireless.band "$band" \
+    802-11-wireless.bssid "$bssid" 2>/dev/null || true
   rm -f "$STATE_DIR/band-lock"
 }
 
@@ -197,6 +233,10 @@ ap_up() {
     ipv6.method disabled >/dev/null
   isolate
   nmcli --wait 30 connection up "$HOTSPOT_CONNECTION" >/dev/null
+  # Added outside NetworkManager, which serves DHCP on the first address only.
+  if [[ -n "$HOTSPOT_EXTRA_ADDRESS" ]]; then
+    ip addr replace "$HOTSPOT_EXTRA_ADDRESS" dev "$AP_INTERFACE"
+  fi
 
   # The firmware moves the AP to whatever channel the client ends up on, so
   # check where it actually is: the plugs cannot see a 5 GHz hotspot.

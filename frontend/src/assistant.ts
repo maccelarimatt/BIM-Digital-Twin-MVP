@@ -41,6 +41,8 @@ const PAGE_NAMES: Record<Route, string> = {
   assets: "Assets",
   plugs: "Smart Plugs",
   twin: "Digital Twin",
+  sensing: "VLC Sensing",
+  room: "VLC Digital Twin",
 };
 
 const SUGGESTIONS = [

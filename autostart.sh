@@ -11,7 +11,7 @@
 #   ./autostart.sh status   # show whether it is running, plus recent log lines
 #
 # Settings that run.sh reads from the environment (PORT, HOTSPOT_SSID,
-# HOTSPOT_PASSWORD, WIFI_INTERFACE, TWIN_DOMAIN) are saved into the service
+# HOTSPOT_PASSWORD, HOTSPOT_EXTRA_ADDRESS, HOTSPOT_PIN_CLIENT, WIFI_INTERFACE, TWIN_DOMAIN) are saved into the service
 # when set while running `enable`.
 #
 # Follow the live log with: journalctl -u bidvest-twin -f
@@ -22,7 +22,7 @@ readonly REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SERVICE_NAME=bidvest-twin
 readonly UNIT_FILE="/etc/systemd/system/$SERVICE_NAME.service"
 readonly SUDOERS_FILE="/etc/sudoers.d/$SERVICE_NAME"
-readonly SETTINGS=(PORT HOTSPOT_SSID HOTSPOT_PASSWORD WIFI_INTERFACE TWIN_DOMAIN)
+readonly SETTINGS=(PORT HOTSPOT_SSID HOTSPOT_PASSWORD HOTSPOT_EXTRA_ADDRESS HOTSPOT_PIN_CLIENT WIFI_INTERFACE TWIN_DOMAIN)
 
 die() {
   printf 'Error: %s\n' "$*" >&2

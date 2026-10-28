@@ -37,6 +37,10 @@ every connected browser.
 
 ## Repository layout
 
+The VLC room adds `pysim/vlc.py`, `pysim/vlc_waveforms.py`,
+`pysim/vlc_position.py`, `frontend/src/pages/sensing.ts`,
+`frontend/src/pages/room.ts` and the room model `frontend/public/models/vlc-room.glb`.
+
 ```
 .
 ├── frontend/        Vite + TypeScript + That Open Components viewer
@@ -82,6 +86,107 @@ From the repository root, run:
 ./run.sh               # Docker, no hardware (pages show "No sensor" / "No data")
 ./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
 ```
+
+### Choosing a twin
+
+The site opens on a **Choose a twin** screen and remembers the choice per
+browser; **Switch twin** in the header returns to it. Two twins are listed:
+
+- **Electronics Lab**, the main hall with its workstations, smart plugs,
+  sensors and assistant, unchanged.
+- **VLC Room**, the LightNet-Sense visible-light sensing room (below).
+
+Both are always in the site, but the Pi's single Wi-Fi chip runs one hotspot
+at a time, and each twin's hardware joins a different one. Start the twin
+whose hardware should be live:
+
+```bash
+# Electronics lab: smart plugs on BidvestTwinLab (as before)
+./run.sh --no-docker
+
+# VLC room: ESPs and camera on LNS-2.4G (smart plugs offline)
+HOTSPOT_SSID=LNS-2.4G HOTSPOT_PASSWORD=12345678 HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24 \
+  HOTSPOT_PIN_CLIENT=1 ./run.sh --no-docker
+```
+
+Choosing the other twin in the site still works, but shows no live data for
+its hardware. Lab pages never call the VLC API, and the VLC server parts stay
+idle until a VLC page is open.
+
+### VLC room (LightNet-Sense)
+
+Ported from the LightNet-Sense investigation (Nidal Boorany and Talhah
+Patelia). Six LEDs on a ceiling ESP32-S3 each blink at a set frequency, and
+four wall ESP32-S3 receivers sample seven BPW34 photodiodes 4,000 times a
+second. The ceiling ESP joins the `LNS-2.4G` Wi-Fi and the wall boards join
+through it (ESP-Mesh-Lite); every board sends JSON over UDP to `10.42.0.1:5557`.
+The server listens there (`pysim/vlc.py`) and serves:
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/vlc?window=0.1` | Receivers (voltages, waveform of the last `window` s, frequency, coverage), ceiling LEDs and AM2301, and the position model's state |
+| POST | `/api/vlc/ceiling/frequency` | `{"mac", "gpio", "frequency_hz"}`; replies only once the ESP acknowledges |
+| POST | `/api/vlc/position/session` | `{"frequency_hz"}`: start a new training session |
+| POST | `/api/vlc/position/capture` | `{"label", "split"}`: `empty`/`reference`, or a mark with `train`/`test` |
+| POST | `/api/vlc/position/undo`, `/train`, `/live` | Remove the last capture, train, `{"running": true/false}` |
+
+So the ESPs reach this Pi, its hotspot must use their Wi-Fi name and
+password, which also serves the website. Their ceiling camera Pi joins too,
+but keeps its fixed address 192.168.1.50 from the old router, so the hotspot
+also takes that router's address 192.168.1.1:
+
+```bash
+HOTSPOT_SSID=LNS-2.4G HOTSPOT_PASSWORD=12345678 HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24 \
+  HOTSPOT_PIN_CLIENT=1 ./run.sh --no-docker
+```
+
+The camera appears on both VLC pages as a still refreshed about once a second
+(`GET /api/vlc/camera.jpg`, from `VLC_CAMERA_URL`, default
+`http://192.168.1.50:8081/stream.mjpg`). Its full 40 fps stream is about
+6 Mbit/s and would compete with the receivers' samples on the shared hotspot,
+so one frame is read only while someone is watching.
+
+**Camera people tracking** (`pysim/vlc_people.py`) gives a camera position to
+compare with the light-sensing estimate, shown as an orange block figure in
+the Digital Twin beside the light-sensing figure, with the difference in
+metres. It ports the team's classical detector: each still is rectified as an
+equidistant fisheye (140 × 102.6° field of view), compared with an empty-room
+camera reference, and each person's core is projected onto the floor through
+the team's fixed room rectangle with a 1.2 m effective-height correction, then
+tracked with a Kalman filter. Capture the reference with nobody in the room
+(**Capture camera reference** on the Sensing page; the light-sensing reference
+also refreshes it). It needs OpenCV (`sudo apt install python3-opencv`,
+included in `setup.sh`) and runs about twice a second while a page is open.
+The lens profile comes from its specification, not a calibration, so camera
+positions are approximate too. The team's later RAPiD detector is not ported:
+it needs PyTorch and 235 MB of non-commercially licensed weights.
+
+The **Sensing** page shows every photodiode live, sets the ceiling LED
+frequencies, and trains the position model; the **Digital Twin** page shows
+the room model with the LEDs, photodiodes, standing marks and the live
+prediction. Training (`pysim/vlc_position.py`) follows the original method:
+all six LEDs switch to one frequency (80 Hz by default), each photodiode's
+mean and AC RMS over four seconds form a fingerprint, an empty-room reference
+is subtracted, and a small NumPy network learns three marked standing
+positions (centre, north-east, south-west). It predicts only those marks, for
+one person in a fixed scene: there is no empty-room class or person count.
+Each capture needs the original's minimum of 13,600 samples per photodiode
+(85% of four seconds); over a lossy link it keeps collecting for up to 30 s
+to get them, and the reference leaves out any photodiode that cannot.
+Setting and restoring the LEDs retries for about 20 s. Sessions are saved under `data/vlc/` (not committed; override with
+`VLC_DATA_DIR`).
+
+The original room router's 2.4 GHz radio stopped accepting clients, which is
+why this Pi now hosts `LNS-2.4G`. Hosting it on the Pi's single Wi-Fi chip has
+two limits: the hotspot follows the channel of the Pi's own Wi-Fi, so a roam
+there briefly cuts the ESPs off; and heavy CPU load on the Pi (for example a
+3D page rendered in software on the Pi itself) causes lost samples.
+With `HOTSPOT_PIN_CLIENT=1`, `hotspot/radio.sh` therefore holds the Pi's own Wi-Fi
+on its current access point (no roaming or background scans). After a
+hotspot restart or a power cut, the ceiling ESP can also stay associated but
+silent; the server then makes it rejoin after 20 s (`wpa_cli deauthenticate`,
+allowed for the `netdev` group). The ceiling ESPs and the camera Pi share one
+power cable, so power-cycling the camera also resets the ESPs.
 
 ### Live sensors
 

@@ -1,0 +1,294 @@
+/**
+ * Shared poller for the VLC room (/api/vlc, served by pysim/vlc.py and
+ * pysim/vlc_position.py), plus the LED and position-model actions.
+ *
+ * One request a second feeds every listener. Pages ask for the waveform
+ * window they display (setVlcWindow); the Digital Twin needs none, so the
+ * largest window any visible page wants is requested. Polling pauses while
+ * the tab is hidden.
+ */
+
+export interface VlcWaveform {
+  /** [seconds before the newest sample, mV], with null marking a gap. */
+  points: ([number, number] | null)[];
+  frequency_hz: number | null;
+  frequency_status: string;
+  mean_mv: number | null;
+  rms_ac_mv: number | null;
+  peak_to_peak_mv: number | null;
+  coverage_fraction: number;
+  analysis_duration_seconds: number;
+  sample_rate_hz: number | null;
+}
+
+export interface VlcPhotodiode {
+  side: "left" | "right";
+  gpio: number;
+  status: string;
+  raw: number | null;
+  mv: number | null;
+  installed: boolean;
+  waveform: VlcWaveform;
+}
+
+export interface VlcReceiver {
+  mac: string;
+  wall: string | null;
+  status: "live" | "stale";
+  data_age_seconds: number;
+  mesh_level: number;
+  parent_mac: string;
+  address: string;
+  sample_rate_hz?: number;
+  photodiodes: VlcPhotodiode[];
+}
+
+export interface VlcLed {
+  gpio: number;
+  frequency_hz: number;
+  location: string | null;
+  in_use: boolean | null;
+  reported_issue: string | null;
+}
+
+export interface VlcCeiling {
+  mac: string;
+  status: "live" | "stale";
+  data_age_seconds: number;
+  mesh_level: number;
+  address: string;
+  sensor: { status: string; temperature_c: number | null; humidity_percent: number | null };
+  leds: VlcLed[];
+}
+
+export interface VlcMark { id: string; label: string; x: number; z: number }
+
+export interface VlcPrediction {
+  status: "acquiring" | "live" | "unavailable" | "stale" | "stopped";
+  label: string | null;
+  position: { x: number; z: number } | null;
+  scores: Record<string, number>;
+  updated_at: number | null;
+  reason: string | null;
+}
+
+export interface VlcEvaluation {
+  trained: string;
+  train_count: number;
+  test_count: number;
+  training_accuracy: number | null;
+  test_accuracy: number | null;
+}
+
+export interface VlcSession {
+  id: string;
+  created: string;
+  frequency_hz: number;
+  channels: { key: string; label: string }[];
+  reference: boolean;
+  counts: Record<string, { train: number; test: number }>;
+  model: VlcEvaluation | null;
+}
+
+export interface VlcPosition {
+  marks: VlcMark[];
+  default_frequency_hz: number;
+  emitter_gpios: number[];
+  scope: string;
+  session: VlcSession | null;
+  job: { kind: "capture" | "live"; label: string | null; split: string | null; message: string } | null;
+  last: { ok: boolean; message: string; at: string } | null;
+  live: { running: boolean; prediction: VlcPrediction | null };
+}
+
+export interface VlcStatus {
+  available: boolean;
+  udp_port: number;
+  message: string;
+  receivers: VlcReceiver[];
+  ceilings: VlcCeiling[];
+  /** Automatic rejoins of a ceiling ESP that went silent on the hotspot. */
+  watchdog: { enabled: boolean; rejoins: number; last_rejoin_seconds_ago: number | null };
+  position: VlcPosition;
+  /** The last still request: available is null until one is made. */
+  camera: { url: string; available: boolean | null; error: string | null };
+  people: VlcPeople;
+}
+
+/** Camera people tracking (pysim/vlc_people.py). */
+export interface VlcPeople {
+  available: boolean;
+  status: "live" | "uncertain" | "stale" | "unavailable" | "reference_required"
+    | "reference_mismatch" | "capacity_exceeded";
+  reason: string | null;
+  count: number | null;
+  reference: { captured: number | null; source: string | null } | null;
+  tracks: {
+    id: string;
+    position: { x: number; z: number };
+    heightSensitivityMetres: number;
+    visibility: "observed" | "occluded";
+  }[];
+}
+
+export interface EstimateComparison {
+  /** Why the two cannot be compared right now, if they cannot. */
+  note: string | null;
+  camera: { x: number; z: number } | null;
+  /** The mark nearest the camera position, and how far away it is. */
+  nearestMark: VlcMark | null;
+  nearestDistance: number | null;
+  /** The light-sensing prediction's mark. */
+  vlcMark: VlcMark | null;
+  /** Distance from the camera position to the predicted mark, in metres. */
+  error: number | null;
+  agree: boolean | null;
+}
+
+/** Compare the camera track with the light-sensing prediction. The light
+ * model is single-person, so this needs exactly one tracked person. */
+export function compareEstimates(s: VlcStatus): EstimateComparison {
+  const marks = s.position.marks;
+  const people = s.people;
+  const tracks = people?.tracks ?? [];
+  const pred = s.position.live.prediction;
+  const vlcMark = s.position.live.running && pred?.status === "live"
+    ? marks.find((m) => m.id === pred.label) ?? null : null;
+  const empty: EstimateComparison = { note: null, camera: null, nearestMark: null,
+    nearestDistance: null, vlcMark, error: null, agree: null };
+  if (!people?.available) return { ...empty, note: "Camera tracking is not available on this host." };
+  if (people.status === "reference_required") return { ...empty, note: "Capture an empty-room camera reference first." };
+  if (tracks.length === 0) return { ...empty, note: people.status === "live" ? "The camera sees nobody." : people.reason };
+  if (tracks.length > 1) return { ...empty, note: `The camera tracks ${tracks.length} people; light sensing assumes one.` };
+  const camera = tracks[0].position;
+  const dist = (m: VlcMark) => Math.hypot(m.x - camera.x, m.z - camera.z);
+  const nearestMark = marks.reduce<VlcMark | null>((best, m) => !best || dist(m) < dist(best) ? m : best, null);
+  return {
+    note: vlcMark ? null : "Start live prediction to compare.",
+    camera, nearestMark, nearestDistance: nearestMark ? dist(nearestMark) : null, vlcMark,
+    error: vlcMark ? dist(vlcMark) : null,
+    agree: vlcMark && nearestMark ? vlcMark.id === nearestMark.id : null,
+  };
+}
+
+type Listener = (s: VlcStatus | null) => void;
+
+const POLL_MS = 1000;
+/** Missed polls before the data counts as stale (server unreachable). */
+const STALE_POLLS = 3;
+
+const listeners = new Set<Listener>();
+const windows = new Map<string, number>();
+let latest: VlcStatus | null = null;
+let failures = 0;
+let timer: number | undefined;
+let inFlight = false;
+
+export function latestVlc(): VlcStatus | null {
+  return latest;
+}
+
+/** True when the server itself has stopped answering. */
+export function vlcUnreachable(): boolean {
+  return failures >= STALE_POLLS;
+}
+
+/** Ask for `seconds` of waveform plot on behalf of `owner` (0 for none). */
+export function setVlcWindow(owner: string, seconds: number): void {
+  windows.set(owner, seconds);
+}
+
+export function onVlc(fn: Listener): void {
+  listeners.add(fn);
+  if (latest) fn(latest);
+  if (timer === undefined) {
+    timer = window.setInterval(() => void poll(), POLL_MS);
+    void poll();
+  }
+}
+
+export async function poll(): Promise<void> {
+  if (inFlight || document.hidden) return;
+  inFlight = true;
+  const window_ = Math.max(0, ...windows.values());
+  try {
+    const res = await fetch(`/api/vlc?window=${window_}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    latest = await res.json() as VlcStatus;
+    failures = 0;
+  } catch {
+    failures += 1;
+    if (failures < STALE_POLLS) return;
+  } finally {
+    inFlight = false;
+  }
+  for (const fn of listeners) fn(latest);
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`/api/vlc/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  void poll();
+  return data as T;
+}
+
+export const vlcActions = {
+  setFrequency: (mac: string, gpio: number, frequency_hz: number) =>
+    post<VlcCeiling>("ceiling/frequency", { mac, gpio, frequency_hz }),
+  newSession: (frequency_hz: number) => post<VlcPosition>("position/session", { frequency_hz }),
+  capture: (label: string, split: "reference" | "train" | "test") =>
+    post<VlcPosition>("position/capture", { label, split }),
+  undo: () => post<VlcPosition>("position/undo", {}),
+  train: () => post<VlcPosition>("position/train", {}),
+  setLive: (running: boolean) => post<VlcPosition>("position/live", { running }),
+  captureCameraReference: () => post<VlcPeople>("camera/reference", {}),
+};
+
+/** One-line comparison for the Sensing page and the Digital Twin sidebar. */
+export function comparisonHtml(c: EstimateComparison): string {
+  const m = (v: number) => `${v.toFixed(2)} m`;
+  const rows: string[] = [];
+  if (c.camera) {
+    rows.push(`<div class="info-row"><span class="info-key">Camera</span><span class="info-val">
+      ${c.camera.x.toFixed(2)}, ${c.camera.z.toFixed(2)} m
+      ${c.nearestMark ? ` · nearest ${escapeHtml(c.nearestMark.label)} (${m(c.nearestDistance!)})` : ""}</span></div>`);
+  }
+  if (c.vlcMark) {
+    rows.push(`<div class="info-row"><span class="info-key">Light sensing</span><span class="info-val">${escapeHtml(c.vlcMark.label)}</span></div>`);
+  }
+  if (c.error !== null) {
+    rows.push(`<div class="info-row"><span class="info-key">Difference</span><span class="info-val">
+      <span class="pill ${c.agree ? "pill-ok" : "pill-warn"}">${c.agree ? "Same mark" : "Different mark"}</span>
+      ${m(c.error)}</span></div>`);
+  }
+  if (c.note) rows.push(`<div class="muted vlc-compare-note">${escapeHtml(c.note)}</div>`);
+  return rows.join("");
+}
+
+/** Wall and side of a channel key ("mac:side"), for display. */
+export function channelName(receivers: VlcReceiver[], mac: string, side: string): string {
+  const wall = receivers.find((r) => r.mac === mac)?.wall ?? mac;
+  return `${wall} ${side.toUpperCase()}`;
+}
+
+/** Whether a photodiode is arriving at (nearly) full rate: at least 85% of
+ * its last four seconds of samples. A slower one still works for position
+ * captures, which then take longer (pysim/vlc_position.py). */
+export function channelUsable(rx: VlcReceiver, pd: VlcPhotodiode): boolean {
+  const w = pd.waveform;
+  return rx.status === "live" && pd.installed && pd.status === "ok"
+    && w.coverage_fraction >= 0.85 && w.analysis_duration_seconds >= 3.9
+    && ["detected", "no_periodic_signal", "sample_gaps"].includes(w.frequency_status)
+    && w.mean_mv !== null && w.rms_ac_mv !== null;
+}
+
+export function escapeHtml(s: unknown): string {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]!);
+}

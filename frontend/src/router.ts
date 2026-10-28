@@ -1,18 +1,33 @@
 /**
- * Minimal hash-based router. Four routes.
+ * Minimal hash-based router. Each twin (see site.ts) has its own routes;
+ * setSiteRoutes() picks the set once the twin is known.
  *
  * Using hash rather than history-API paths keeps the deploy story
  * simple: no server rewrite rules needed, works over `file://`, works
  * behind any CDN.
  */
 
-export type Route = "overview" | "assets" | "plugs" | "twin";
-export const ROUTES: readonly Route[] = ["overview", "assets", "plugs", "twin"] as const;
-const DEFAULT: Route = "overview";
+import type { Site } from "./site";
+
+export type Route = "overview" | "assets" | "plugs" | "twin" | "sensing" | "room";
+export const SITE_ROUTES: Record<Site, readonly Route[]> = {
+  lab: ["overview", "assets", "plugs", "twin"],
+  vlc: ["sensing", "room"],
+};
+
+let routes: readonly Route[] = SITE_ROUTES.lab;
+
+export function setSiteRoutes(site: Site): void {
+  routes = SITE_ROUTES[site];
+}
+
+export function siteRoutes(): readonly Route[] {
+  return routes;
+}
 
 export function currentRoute(): Route {
   const raw = location.hash.replace(/^#\/?/, "");
-  return (ROUTES as readonly string[]).includes(raw) ? (raw as Route) : DEFAULT;
+  return (routes as readonly string[]).includes(raw) ? (raw as Route) : routes[0];
 }
 
 export function navigate(route: Route): void {

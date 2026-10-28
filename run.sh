@@ -34,6 +34,10 @@ readonly MQTT_LOCAL_PORT=1884
 readonly HOTSPOT_SSID="${HOTSPOT_SSID:-BidvestTwinLab}"
 readonly HOTSPOT_PASSWORD="${HOTSPOT_PASSWORD:-BidvestTwin}"
 readonly WIFI_INTERFACE="${WIFI_INTERFACE:-wlan0}"
+# Optional extra hotspot address (CIDR); see hotspot/radio.sh.
+readonly HOTSPOT_EXTRA_ADDRESS="${HOTSPOT_EXTRA_ADDRESS:-}"
+# Optional: 1 holds the Wi-Fi client on its access point; see hotspot/radio.sh.
+readonly HOTSPOT_PIN_CLIENT="${HOTSPOT_PIN_CLIENT:-0}"
 readonly PORT="${PORT:-80}"
 readonly PI_HOSTNAME="$(hostname -s)"
 readonly TWIN_DOMAIN="${TWIN_DOMAIN:-${PI_HOSTNAME}.local}"
@@ -192,8 +196,8 @@ if [[ "$USE_HOTSPOT" == true ]]; then
   portal_config_installed=true
 
   sudo install -d -m 0755 "$STATE_DIR"
-  printf 'WIFI_INTERFACE=%q\nHOTSPOT_SSID=%q\nHOTSPOT_PASSWORD=%q\nHOTSPOT_ADDRESS=%q\n' \
-    "$WIFI_INTERFACE" "$HOTSPOT_SSID" "$HOTSPOT_PASSWORD" "$HOTSPOT_ADDRESS" \
+  printf 'WIFI_INTERFACE=%q\nHOTSPOT_SSID=%q\nHOTSPOT_PASSWORD=%q\nHOTSPOT_ADDRESS=%q\nHOTSPOT_EXTRA_ADDRESS=%q\nHOTSPOT_PIN_CLIENT=%q\n' \
+    "$WIFI_INTERFACE" "$HOTSPOT_SSID" "$HOTSPOT_PASSWORD" "$HOTSPOT_ADDRESS" "$HOTSPOT_EXTRA_ADDRESS" "$HOTSPOT_PIN_CLIENT" \
     | sudo tee "$STATE_DIR/hotspot.env" >/dev/null
   sudo chmod 0600 "$STATE_DIR/hotspot.env"
   hotspot_created=true
