@@ -3,9 +3,10 @@
  * pysim/vlc_position.py), plus the LED and position-model actions.
  *
  * One request a second feeds every listener. Pages ask for the waveform
- * window they display (setVlcWindow); the Digital Twin needs none, so the
- * largest window any visible page wants is requested. Polling pauses while
- * the tab is hidden.
+ * window they display (setVlcWindow); the Overview needs none, so the
+ * largest window any visible page wants is requested. Camera people
+ * tracking (and so the camera's Wi-Fi traffic) runs only while a VLC room
+ * page is open. Polling pauses while the tab is hidden.
  */
 
 export interface VlcWaveform {
@@ -23,9 +24,9 @@ export interface VlcWaveform {
 
 export interface VlcPhotodiode {
   side: "left" | "right";
-  gpio: number;
+  gpio: number | null;
+  /** ok, no_reading (the ADC gave no valid sample), stale or waiting. */
   status: string;
-  raw: number | null;
   mv: number | null;
   installed: boolean;
   waveform: VlcWaveform;
@@ -35,11 +36,17 @@ export interface VlcReceiver {
   mac: string;
   wall: string | null;
   status: "live" | "stale";
+  /** From the board's retained MQTT status: null until it has reported. */
+  online: boolean | null;
   data_age_seconds: number;
-  mesh_level: number;
-  parent_mac: string;
-  address: string;
-  sample_rate_hz?: number;
+  address: string | null;
+  rssi_dbm: number | null;
+  firmware: string | null;
+  sample_rate_hz: number | null;
+  /** Breaks in the sample stream seen by the Pi since the board started. */
+  gaps: number;
+  dropped_blocks: number | null;
+  adc_overflows: number | null;
   photodiodes: VlcPhotodiode[];
 }
 
@@ -54,9 +61,11 @@ export interface VlcLed {
 export interface VlcCeiling {
   mac: string;
   status: "live" | "stale";
-  data_age_seconds: number;
-  mesh_level: number;
-  address: string;
+  online: boolean | null;
+  data_age_seconds: number | null;
+  address: string | null;
+  rssi_dbm: number | null;
+  firmware: string | null;
   sensor: { status: string; temperature_c: number | null; humidity_percent: number | null };
   leds: VlcLed[];
 }
@@ -103,15 +112,15 @@ export interface VlcPosition {
 
 export interface VlcStatus {
   available: boolean;
-  udp_port: number;
+  /** The MQTT broker the boards and camera report to, host:port. */
+  broker: string;
+  connected: boolean;
   message: string;
   receivers: VlcReceiver[];
   ceilings: VlcCeiling[];
-  /** Automatic rejoins of a ceiling ESP that went silent on the hotspot. */
-  watchdog: { enabled: boolean; rejoins: number; last_rejoin_seconds_ago: number | null };
   position: VlcPosition;
   /** The last still request: available is null until one is made. */
-  camera: { url: string; available: boolean | null; error: string | null };
+  camera: { url: string; online: boolean; available: boolean | null; error: string | null };
   people: VlcPeople;
 }
 
@@ -123,18 +132,48 @@ export interface VlcPeople {
   reason: string | null;
   count: number | null;
   reference: { captured: number | null; source: string | null } | null;
-  tracks: {
-    id: string;
-    position: { x: number; z: number };
-    heightSensitivityMetres: number;
-    visibility: "observed" | "occluded";
-  }[];
+  tracks: VlcTrack[];
+}
+
+export interface VlcTrack {
+  id: string;
+  position: { x: number; z: number };
+  heightSensitivityMetres: number;
+  visibility: "observed" | "occluded";
+  /** Placed by the feet rather than the body's core (far from the camera,
+   * or cut off by the frame edge). */
+  fromFeet: boolean;
+  /** Which way the person faces; null until they have walked. */
+  heading: VlcHeading | null;
+}
+
+export interface VlcHeading {
+  /** Rotation about +Y turning a figure that faces +Z (north). */
+  rotationY: number;
+  /** Compass bearing: north 0, east 90. */
+  bearingDegrees: number;
+  /** "walking": direction of travel; "standing": shoulder line under the
+   * camera, signed by the earlier heading. */
+  source: "walking" | "standing";
+  /** Seconds since it was last updated; it is held while there is no
+   * new evidence. */
+  ageSeconds: number;
+}
+
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
+/** "NE · walking", "E · standing" or "N · 12 s ago". */
+export function headingText(h: VlcHeading | null): string {
+  if (!h) return "unknown until they walk";
+  const point = COMPASS[Math.round(h.bearingDegrees / 45) % 8];
+  return h.ageSeconds > 2 ? `${point} · ${Math.round(h.ageSeconds)} s ago` : `${point} · ${h.source}`;
 }
 
 export interface EstimateComparison {
   /** Why the two cannot be compared right now, if they cannot. */
   note: string | null;
   camera: { x: number; z: number } | null;
+  heading: VlcHeading | null;
   /** The mark nearest the camera position, and how far away it is. */
   nearestMark: VlcMark | null;
   nearestDistance: number | null;
@@ -154,7 +193,7 @@ export function compareEstimates(s: VlcStatus): EstimateComparison {
   const pred = s.position.live.prediction;
   const vlcMark = s.position.live.running && pred?.status === "live"
     ? marks.find((m) => m.id === pred.label) ?? null : null;
-  const empty: EstimateComparison = { note: null, camera: null, nearestMark: null,
+  const empty: EstimateComparison = { note: null, camera: null, heading: null, nearestMark: null,
     nearestDistance: null, vlcMark, error: null, agree: null };
   if (!people?.available) return { ...empty, note: "Camera tracking is not available on this host." };
   if (people.status === "reference_required") return { ...empty, note: "Capture an empty-room camera reference first." };
@@ -165,7 +204,7 @@ export function compareEstimates(s: VlcStatus): EstimateComparison {
   const nearestMark = marks.reduce<VlcMark | null>((best, m) => !best || dist(m) < dist(best) ? m : best, null);
   return {
     note: vlcMark ? null : "Start live prediction to compare.",
-    camera, nearestMark, nearestDistance: nearestMark ? dist(nearestMark) : null, vlcMark,
+    camera, heading: tracks[0].heading, nearestMark, nearestDistance: nearestMark ? dist(nearestMark) : null, vlcMark,
     error: vlcMark ? dist(vlcMark) : null,
     agree: vlcMark && nearestMark ? vlcMark.id === nearestMark.id : null,
   };
@@ -183,6 +222,12 @@ let latest: VlcStatus | null = null;
 let failures = 0;
 let timer: number | undefined;
 let inFlight = false;
+let tracking = false;
+
+// main.ts announces every route change.
+window.addEventListener("twin:route", (e) => {
+  tracking = ["sensing", "room"].includes((e as CustomEvent).detail);
+});
 
 export function latestVlc(): VlcStatus | null {
   return latest;
@@ -212,7 +257,7 @@ export async function poll(): Promise<void> {
   inFlight = true;
   const window_ = Math.max(0, ...windows.values());
   try {
-    const res = await fetch(`/api/vlc?window=${window_}`, { cache: "no-store" });
+    const res = await fetch(`/api/vlc?window=${window_}${tracking ? "&track=1" : ""}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     latest = await res.json() as VlcStatus;
     failures = 0;
@@ -257,6 +302,7 @@ export function comparisonHtml(c: EstimateComparison): string {
     rows.push(`<div class="info-row"><span class="info-key">Camera</span><span class="info-val">
       ${c.camera.x.toFixed(2)}, ${c.camera.z.toFixed(2)} m
       ${c.nearestMark ? ` · nearest ${escapeHtml(c.nearestMark.label)} (${m(c.nearestDistance!)})` : ""}</span></div>`);
+    rows.push(`<div class="info-row"><span class="info-key">Facing</span><span class="info-val">${escapeHtml(headingText(c.heading))}</span></div>`);
   }
   if (c.vlcMark) {
     rows.push(`<div class="info-row"><span class="info-key">Light sensing</span><span class="info-val">${escapeHtml(c.vlcMark.label)}</span></div>`);
@@ -285,6 +331,41 @@ export function channelUsable(rx: VlcReceiver, pd: VlcPhotodiode): boolean {
     && w.coverage_fraction >= 0.85 && w.analysis_duration_seconds >= 3.9
     && ["detected", "no_periodic_signal", "sample_gaps"].includes(w.frequency_status)
     && w.mean_mv !== null && w.rms_ac_mv !== null;
+}
+
+/** Headline figures for the room, shared by the Overview and the lab twin. */
+export interface VlcSummary {
+  receiversLive: number;
+  receiversExpected: number;
+  ceilingLive: boolean;
+  /** The sensing LEDs' frequency when they all share one, else null. */
+  ledHz: number | null;
+  ledsMixed: boolean;
+  temperatureC: number | null;
+  humidityPercent: number | null;
+  /** The live light-sensing prediction's mark, when one is running. */
+  position: string | null;
+  cameraOnline: boolean;
+}
+
+export function vlcSummary(s: VlcStatus): VlcSummary {
+  const ceiling = s.ceilings[0];
+  const ceilingLive = ceiling?.status === "live";
+  const freqs = [...new Set((ceiling?.leds ?? []).filter((l) => l.in_use).map((l) => l.frequency_hz))];
+  const sensorOk = ceilingLive && ceiling.sensor.status === "ok";
+  const pred = s.position.live.prediction;
+  const mark = pred?.status === "live" ? s.position.marks.find((m) => m.id === pred.label) : undefined;
+  return {
+    receiversLive: s.receivers.filter((r) => r.status === "live").length,
+    receiversExpected: 4,
+    ceilingLive,
+    ledHz: ceilingLive && freqs.length === 1 ? freqs[0] : null,
+    ledsMixed: ceilingLive && freqs.length > 1,
+    temperatureC: sensorOk ? ceiling.sensor.temperature_c : null,
+    humidityPercent: sensorOk ? ceiling.sensor.humidity_percent : null,
+    position: s.position.live.running && mark ? mark.label : null,
+    cameraOnline: s.camera.online,
+  };
 }
 
 export function escapeHtml(s: unknown): string {

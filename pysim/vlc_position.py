@@ -18,7 +18,7 @@ Method (unchanged from the original):
 
 One change from the original: it took the statistics over a fixed four-second
 window and rejected a capture unless 85% of that window's samples (13,600)
-had arrived. Over the Pi's shared-radio hotspot the mesh often delivers less,
+had arrived. Over a busy Wi-Fi link fewer may arrive in that window,
 so here a capture keeps collecting after the settle until each photodiode has
 those same 13,600 samples, for up to 30 seconds. The statistics rest on the
 same number of samples; a lossy link just makes the capture slower.
@@ -345,7 +345,7 @@ class PositionManager:
         return {led["gpio"]: led["frequency_hz"] for led in ceiling["leds"] if led["gpio"] in EMITTER_GPIOS}
 
     def _with_ceiling(self, action, what: str):
-        """Run `action`, retrying through brief mesh outages (about 20 s)."""
+        """Run `action`, retrying through brief Wi-Fi outages (about 20 s)."""
         error: Exception | None = None
         for _ in range(LIGHT_ATTEMPTS):
             try:
@@ -364,6 +364,11 @@ class PositionManager:
         from the ESP's latest readback, so nothing is set twice."""
         def apply() -> None:
             current = self._current_lights()
+            if set(settings) == set(vlc.LED_GPIOS) and len(set(settings.values())) == 1:
+                if current != settings:
+                    # One command for every LED.
+                    self.network.set_frequency(vlc.CEILING_MAC, None, next(iter(settings.values())))
+                return
             for gpio, hz in settings.items():
                 if current.get(gpio) != hz:
                     self.network.set_frequency(vlc.CEILING_MAC, gpio, hz)

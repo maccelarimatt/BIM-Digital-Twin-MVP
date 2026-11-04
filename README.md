@@ -1,170 +1,171 @@
-# Apartment Digital Twin
+# Electronics Lab Digital Twin
 
-A web-hosted digital twin of a residential apartment, built as a
-learning vehicle and architectural validation for a larger Bidvest
-Facilities Management deliverable.
+A digital twin of the Bidvest electronics lab, served by a Raspberry Pi 5 over
+its own Wi-Fi hotspot, for a larger Bidvest Facilities Management deliverable.
+One dashboard shows:
 
-The current build is a working end-to-end demo:
-
-- An apartment BIM model authored in Blender + Bonsai (IFC-native),
-  with electrical assets tagged via a custom `Pset_BidvestDigitalTwin`
-  property set.
-- A Python behavioural simulator (`pysim/`) that replicates the
-  apartment's average-power electrical behaviour in real time —
-  loadshedding, UPS drain and recharge, per-circuit source state.
-- A browser-based 3D viewer (`frontend/`) built on That Open
-  Components (Three.js + web-ifc). It loads the IFC, reads the
-  digital-twin Pset off each electrical asset, and recolours real
-  meshes live from the simulator's WebSocket stream — green on grid,
-  amber on UPS, grey when off.
+- the lab hall in 3D (`model/electronicslab.ifc`, authored in Blender +
+  Bonsai), with its 90 workstations coloured live from their smart plugs;
+- the hall's BME280 temperature, pressure and humidity and the Pi camera;
+- the VLC room (LightNet-Sense) in the hall's north-east pocket: ceiling LED
+  transmitters, wall photodiodes, a ceiling camera and light-sensing position;
+- a help assistant that answers from a live snapshot of all of it.
 
 ## Architecture
 
 ```
-[ Browser ]
-    |  loads apartment.ifc, connects to /ws
-    v
-[ frontend/src ]  ──── live state from ────►  [ pysim/server.py ]
-    |                                              |
-    |                                              v
-    └── recolours meshes ←── source derived ── ApartmentModel (pysim/model.py)
+ smart plugs ─┐                                 ┌──────────── Raspberry Pi 5 (10.42.0.1) ───────────┐
+ VLC ESP32s ──┼── BidvestTwinLab Wi-Fi ── MQTT ─► mosquitto ─► pysim/server.py ── HTTP ─► browsers │
+ camera Pi ───┘                                 │  BME280 (I2C) and Pi camera ─┘                    │
+                                                └───────────────────────────────────────────────────┘
 ```
 
-A single Python process serves both the built frontend bundle and the
-WebSocket on one port. State ticks at 10 Hz; each tick publishes
-per-circuit power and source state (grid / ups / off) plus UPS SOC to
-every connected browser.
+A single Python process (`pysim/server.py`) serves the built frontend bundle
+and the JSON APIs on one port. Nothing is simulated: every figure comes from
+hardware or is shown as missing.
 
 ## Repository layout
 
-The VLC room adds `pysim/vlc.py`, `pysim/vlc_waveforms.py`,
-`pysim/vlc_position.py`, `frontend/src/pages/sensing.ts`,
-`frontend/src/pages/room.ts` and the room model `frontend/public/models/vlc-room.glb`.
-
 ```
 .
-├── frontend/        Vite + TypeScript + That Open Components viewer
-├── pysim/           Python behavioural simulator (WebSocket + tick loop)
-├── model/           Bonsai source and the apartment IFC
-├── iot/             Phase-next groundwork: MQTT + sensor pipeline (skeleton)
-└── Dockerfile       Two-stage build (Node bundles frontend; Python serves)
+├── frontend/       Vite + TypeScript + That Open Components dashboard
+├── pysim/          web server: sensors, smart plugs, VLC room, assistant
+├── vlc_firmware/   code for the VLC room's ESP32s and camera Pi (flash these)
+├── model/          Blender/Bonsai source and the lab IFC
+├── hotspot/        Wi-Fi hotspot, captive portal and MQTT broker settings
+├── setup.sh        installs everything on a fresh Pi
+├── run.sh          builds and serves the twin
+└── autostart.sh    starts it at every boot
 ```
-
-## Data contract
-
-The single source of truth for asset identity is
-`frontend/src/data/sample-assets.json`. Every electrical mesh in the
-IFC carries the same `id` in its `Pset_BidvestDigitalTwin`, and the
-simulator publishes state keyed by circuit IDs from the same register.
-
-This three-way join (IFC ↔ register ↔ simulator) is what makes the
-live mesh recolouring work. The TypeScript type definitions live in
-`frontend/src/types/assets.ts`; the Pset conventions on the IFC side
-are documented in [model/README.md](model/README.md).
-
-The same `id` is the join key for the upcoming IoT pipeline (`iot/`).
 
 ## Setup
 
-On a fresh Debian/Raspberry Pi OS machine, install every dependency
-(Node.js, Docker, NetworkManager, frontend npm packages) in one command:
+On a fresh Raspberry Pi OS install, install every dependency (Node.js,
+NetworkManager, mosquitto, OpenCV, picamera2, frontend npm packages) in one
+command:
 
 ```bash
 ./setup.sh
 ```
-
-Add `--no-docker` to skip Docker (only needed by `./run.sh`), or
-`--iot` to also set up the `iot/` MQTT pipeline skeleton (Mosquitto +
-a Python venv with its dependencies). Run `./setup.sh --help` for details.
 
 ## Host on a Raspberry Pi (one command)
 
 From the repository root, run:
 
 ```bash
-./run.sh --no-docker   # live BME280, Pi camera and smart plugs
-./run.sh               # Docker, no hardware (pages show "No sensor" / "No data")
+./run.sh               # live BME280, cameras, smart plugs and VLC room
 ./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
 ```
 
-### Choosing a twin
+`--no-docker` from older instructions is still accepted and changes nothing.
 
-The site opens on a **Choose a twin** screen and remembers the choice per
-browser; **Switch twin** in the header returns to it. Two twins are listed:
+### One dashboard
 
-- **Electronics Lab**, the main hall with its workstations, smart plugs,
-  sensors and assistant, unchanged.
-- **VLC Room**, the LightNet-Sense visible-light sensing room (below).
+The site is one dashboard for the whole electronics lab, with the VLC room
+(below) as part of it: **Overview** (lab sensors, plugs and a VLC room
+summary), **Digital Twin** (the lab in 3D, with the VLC room in its
+north-east pocket), **VLC Room** (photodiodes, LEDs, camera and the position
+model, with the room in 3D one click away), **Assets** and **Smart Plugs**.
+All the hardware, the plugs and the VLC room's ESPs and camera, joins the same
+`BidvestTwinLab` Wi-Fi and reports to the same MQTT broker, so a plain
+`./run.sh` brings everything up together.
 
-Both are always in the site, but the Pi's single Wi-Fi chip runs one hotspot
-at a time, and each twin's hardware joins a different one. Start the twin
-whose hardware should be live:
+### VLC room in the lab model
 
-```bash
-# Electronics lab: smart plugs on BidvestTwinLab (as before)
-./run.sh --no-docker
+The electronics-lab Digital Twin also shows the VLC room's structure
+(`frontend/src/vlcRoomInLab.ts`): the team's room model in the lab's
+north-east pocket, against the pocket's southern wall (south is the
+turnstile side, +Z in the IFC). Its two solid walls meet at the pocket's
+south-east corner, so the team's compass is turned 90 degrees from the
+lab's (their north faces the lab's east). Only the room is shown: tarps,
+columns, ladder and extinguisher, with no ceiling, light fittings, sensing
+LEDs, ESPs or photodiodes. The lab's own walls stand in for the room's two
+solid walls. West of the room, along the same wall, are the work area's
+two tables in an L with an oscilloscope on the one nearer the room, and
+against the room's west tarp a desk with two monitors (positions and sizes
+estimated from a photo).
 
-# VLC room: ESPs and camera on LNS-2.4G (smart plugs offline)
-HOTSPOT_SSID=LNS-2.4G HOTSPOT_PASSWORD=12345678 HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24 \
-  HOTSPOT_PIN_CLIENT=1 ./run.sh --no-docker
-```
+This work area is the DSL Lab. Its "DSL Lab" label in the 3D view opens,
+like a table, one label per device: Monitor 1 (north), Monitor 2, the VLC
+room lights (as one device) and the oscilloscope (`frontend/src/dslLayer.ts`).
+Each device takes its own smart plug and shows that plug's state and power.
+Clicking a device opens it in the sidebar's station panel, as for a station,
+to pick its plug or switch it; the plug can also be chosen under "DSL Lab"
+in the Station column on the Smart Plugs page.
 
-Choosing the other twin in the site still works, but shows no live data for
-its hardware. Lab pages never call the VLC API, and the VLC server parts stay
-idle until a VLC page is open.
+The pocket's eastern wall was moved 3.74 m east in `model/electronicslab.ifc`
+(with the north wall, the pocket's south wall and the floor slab extended to
+meet it) so the pocket's south wall measures 7.75 m, as on site. The Blender
+source `model/electronicslab.blend` does not have this change yet.
 
 ### VLC room (LightNet-Sense)
 
 Ported from the LightNet-Sense investigation (Nidal Boorany and Talhah
 Patelia). Six LEDs on a ceiling ESP32-S3 each blink at a set frequency, and
 four wall ESP32-S3 receivers sample seven BPW34 photodiodes 4,000 times a
-second. The ceiling ESP joins the `LNS-2.4G` Wi-Fi and the wall boards join
-through it (ESP-Mesh-Lite); every board sends JSON over UDP to `10.42.0.1:5557`.
-The server listens there (`pysim/vlc.py`) and serves:
+second. Every board, and the room's ceiling camera Pi, joins the twin's Wi-Fi
+like a smart plug and talks MQTT to the broker on this Pi: the receivers
+stream binary blocks of samples, the ceiling reports its LEDs and AM2301 and
+takes frequency commands, and the camera sends stills only while a VLC page is
+open. The protocol is in [vlc_firmware/PROTOCOL.md](vlc_firmware/PROTOCOL.md); the
+ESP firmware, wiring and flashing in [vlc_firmware/README.md](vlc_firmware/README.md).
+The server side (`pysim/vlc.py`) serves:
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET | `/api/vlc?window=0.1` | Receivers (voltages, waveform of the last `window` s, frequency, coverage), ceiling LEDs and AM2301, and the position model's state |
+| GET | `/api/vlc?window=0.1` | Receivers (voltages, waveform of the last `window` s, frequency, coverage), ceiling LEDs and AM2301, the camera and the position model's state; `&track=1` also runs camera people tracking |
 | POST | `/api/vlc/ceiling/frequency` | `{"mac", "gpio", "frequency_hz"}`; replies only once the ESP acknowledges |
 | POST | `/api/vlc/position/session` | `{"frequency_hz"}`: start a new training session |
 | POST | `/api/vlc/position/capture` | `{"label", "split"}`: `empty`/`reference`, or a mark with `train`/`test` |
 | POST | `/api/vlc/position/undo`, `/train`, `/live` | Remove the last capture, train, `{"running": true/false}` |
 
-So the ESPs reach this Pi, its hotspot must use their Wi-Fi name and
-password, which also serves the website. Their ceiling camera Pi joins too,
-but keeps its fixed address 192.168.1.50 from the old router, so the hotspot
-also takes that router's address 192.168.1.1:
+**Camera Pi.** It runs `vlc_firmware/camera_pi/lns_camera.py` as a service and joins
+`BidvestTwinLab` by DHCP; no fixed address is needed. Copy the
+`vlc_firmware/camera_pi/` folder to it and, while it still has internet, run
+from that folder:
 
 ```bash
-HOTSPOT_SSID=LNS-2.4G HOTSPOT_PASSWORD=12345678 HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24 \
-  HOTSPOT_PIN_CLIENT=1 ./run.sh --no-docker
+# on the camera Pi
+sudo apt install python3-picamera2 python3-paho-mqtt python3-simplejpeg
+sudo systemctl disable --now lightnet-sense-camera cloudflared 2>/dev/null   # the old HTTP stream and tunnel
+sudo cp lns_camera.py /usr/local/bin/ && sudo cp lns-camera.service /etc/systemd/system/
+sudo systemctl enable lns-camera
+sudo nmcli connection add type wifi ifname wlan0 con-name BidvestTwinLab \
+  ssid BidvestTwinLab wifi-sec.key-mgmt wpa-psk wifi-sec.psk BidvestTwin \
+  ipv4.method auto connection.autoconnect-priority 10
+sudo reboot
 ```
 
-The camera appears on both VLC pages as a still refreshed about once a second
-(`GET /api/vlc/camera.jpg`, from `VLC_CAMERA_URL`, default
-`http://192.168.1.50:8081/stream.mjpg`). Its full 40 fps stream is about
-6 Mbit/s and would compete with the receivers' samples on the shared hotspot,
-so one frame is read only while someone is watching.
+The VLC Room page shows a still about once a second (`GET /api/vlc/camera.jpg`).
 
 **Camera people tracking** (`pysim/vlc_people.py`) gives a camera position to
 compare with the light-sensing estimate, shown as an orange block figure in
 the Digital Twin beside the light-sensing figure, with the difference in
-metres. It ports the team's classical detector: each still is rectified as an
-equidistant fisheye (140 × 102.6° field of view), compared with an empty-room
-camera reference, and each person's core is projected onto the floor through
-the team's fixed room rectangle with a 1.2 m effective-height correction, then
-tracked with a Kalman filter. Capture the reference with nobody in the room
-(**Capture camera reference** on the Sensing page; the light-sensing reference
-also refreshes it). It needs OpenCV (`sudo apt install python3-opencv`,
-included in `setup.sh`) and runs about twice a second while a page is open.
-The lens profile comes from its specification, not a calibration, so camera
-positions are approximate too. The team's later RAPiD detector is not ported:
-it needs PyTorch and 235 MB of non-commercially licensed weights.
+metres. It ports the team's classical detector (each still compared with an
+empty-room camera reference) onto our own camera calibration
+(`CameraCalibration`): a fisheye lens model and camera pose fitted to the
+room's floor marks, fire extinguisher and wall bases (2 px RMS; the camera
+hangs 2.24 m up, 0.35 m east and 0.43 m south of the room centre, tilted 8°).
+Stills are used unrectified, so nothing is cropped or stretched at the edges,
+and only pixels looking into the room count. Near the camera a person is
+placed by their body's core at a 1.2 m effective height; further out, by
+their feet, which also places someone cut off by the frame edge. Tracks are
+Kalman-filtered and carry a heading: the direction of travel once someone has
+walked about 0.35 m, refined while standing under the camera by their
+shoulder line (the earlier heading settles which way they face, so a turn of
+more than 90° on the spot is not seen). On synthetic people drawn through the
+calibration, positions are within about 0.15 m across the room and 0.1 m
+along the walls, and headings within about 10°. Capture the reference with
+nobody in the room (**Capture camera reference** on the VLC Room page; the
+light-sensing reference also refreshes it), and again, with a refit of the
+calibration, if the camera is moved. It needs OpenCV (`sudo apt install
+python3-opencv`, included in `setup.sh`) and runs about twice a second while
+the VLC Room page or the room in 3D is open. The team's later RAPiD detector is not ported: it needs
+PyTorch and 235 MB of non-commercially licensed weights.
 
-The **Sensing** page shows every photodiode live, sets the ceiling LED
-frequencies, and trains the position model; the **Digital Twin** page shows
-the room model with the LEDs, photodiodes, standing marks and the live
-prediction. Training (`pysim/vlc_position.py`) follows the original method:
+The **VLC Room** page shows every photodiode live, sets the ceiling LED
+frequencies, and trains the position model; **Room in 3D** shows the room
+model with the LEDs, photodiodes, standing marks and the live prediction. Training (`pysim/vlc_position.py`) follows the original method:
 all six LEDs switch to one frequency (80 Hz by default), each photodiode's
 mean and AC RMS over four seconds form a fingerprint, an empty-room reference
 is subtracted, and a small NumPy network learns three marked standing
@@ -176,22 +177,19 @@ to get them, and the reference leaves out any photodiode that cannot.
 Setting and restoring the LEDs retries for about 20 s. Sessions are saved under `data/vlc/` (not committed; override with
 `VLC_DATA_DIR`).
 
-The original room router's 2.4 GHz radio stopped accepting clients, which is
-why this Pi now hosts `LNS-2.4G`. Hosting it on the Pi's single Wi-Fi chip has
-two limits: the hotspot follows the channel of the Pi's own Wi-Fi, so a roam
-there briefly cuts the ESPs off; and heavy CPU load on the Pi (for example a
-3D page rendered in software on the Pi itself) causes lost samples.
-With `HOTSPOT_PIN_CLIENT=1`, `hotspot/radio.sh` therefore holds the Pi's own Wi-Fi
-on its current access point (no roaming or background scans). After a
-hotspot restart or a power cut, the ceiling ESP can also stay associated but
-silent; the server then makes it rejoin after 20 s (`wpa_cli deauthenticate`,
-allowed for the `netdev` group). The ceiling ESPs and the camera Pi share one
-power cable, so power-cycling the camera also resets the ESPs.
+The Pi's single Wi-Fi chip hosts the hotspot on the channel of its own
+Wi-Fi connection, so a roam there briefly cuts off every device on the
+hotspot; `HOTSPOT_PIN_CLIENT=1` holds the Pi on its current access point (no
+roaming or background scans). The VLC boards ride out such a cut: each
+rejoins by itself, and restarts if it cannot reach the broker for two
+minutes. Hotspot chips also cap the number of clients (often about ten); the
+planned dedicated access point removes that limit with no firmware change,
+as long as it keeps the same Wi-Fi name and the Pi keeps 10.42.0.1.
 
 ### Live sensors
 
-With `--no-docker` the server runs directly on the Pi so it can reach the
-hardware, and the Overview page shows live readings:
+The server runs directly on the Pi so it can reach the hardware, and the
+Overview page shows live readings:
 
 - **BME280** on I2C bus 1 (address 0x76 or 0x77, auto-detected): temperature,
   barometric pressure and humidity. Wire VIN to 3.3V (pin 1), GND to pin 6,
@@ -203,8 +201,7 @@ hardware, and the Overview page shows live readings:
 `./setup.sh` enables I2C and installs picamera2; reboot once afterwards. The
 server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
 sensor that is missing reports `available: false` and its cards show "—", so
-the Docker and Render builds, which cannot reach the hardware, still run
-normally. No page shows invented values: there is no light sensor or lighting
+the site also runs on a machine with no hardware attached. No page shows invented values: there is no light sensor or lighting
 controller yet, so those cards say so.
 
 ### Workstation power (smart plugs)
@@ -269,8 +266,7 @@ variables of the same names.
 
 ### Hotspot
 
-The script builds the production site (in Docker unless `--no-docker`) and
-creates a temporary WPA2 hotspot **alongside** the Pi's current Wi-Fi, which
+The script builds the production site and creates a temporary WPA2 hotspot **alongside** the Pi's current Wi-Fi, which
 stays connected purely so the Pi's operator keeps internet access. The twin
 system never uses that network: the web server and broker listen only on the
 hotspot address and loopback, and an nftables table (`bidvest_twin_isolation`,
@@ -300,12 +296,9 @@ The site is laid out for phones as well as the Pi's screen. On narrow screens
 controls are larger to tap, and opening a table in the Digital Twin zooms the
 3D view onto it (closing it zooms back out). Wider screens are unaffected.
 
-Press `Ctrl+C` to stop it. A normal Raspberry Pi shutdown also stops and removes
-the container cleanly. The container explicitly has no restart policy, so on its
-own it will **not** start when the Pi boots; it only runs after you invoke
+Press `Ctrl+C` to stop it; the hotspot is removed on the way out. On its own
+it will **not** start when the Pi boots; it only runs after you invoke
 `./run.sh`, or at boot once you enable [Start at boot](#start-at-boot).
-Docker is the only prerequisite; Node and Python run inside the image.
-Subsequent builds reuse Docker's cache.
 
 The port, hotspot name, password, and displayed local domain are configurable:
 
@@ -319,7 +312,7 @@ and is also removed during cleanup, so it cannot start when the Pi boots.
 
 ### Smart plugs (Tasmota)
 
-With `--no-docker`, `run.sh` also starts a mosquitto broker that is reachable
+`run.sh` also starts a mosquitto broker that is reachable
 only on the hotspot (`hotspot/mosquitto.conf`), and the **Smart Plugs** tab
 shows every Tasmota plug connected to it: on/off control, live load, voltage,
 current, energy used today and Wi-Fi signal. `./setup.sh` installs mosquitto,
@@ -360,7 +353,7 @@ To have the twin start by itself every time the Pi powers on, run once:
 ./autostart.sh enable --now   # --now also starts it straight away
 ```
 
-This installs a systemd service, `bidvest-twin`, that runs `./run.sh --no-docker`
+This installs a systemd service, `bidvest-twin`, that runs `./run.sh`
 at boot once NetworkManager is up. Pass other `run.sh` options after `enable` to
 change that, e.g. `./autostart.sh enable --no-hotspot`. `PORT`, `HOTSPOT_SSID`,
 `HOTSPOT_PASSWORD`, `WIFI_INTERFACE` and `TWIN_DOMAIN`, if set when you run
@@ -405,27 +398,16 @@ writable only by that account.
 
 Two terminals:
 
-```powershell
-# 1. backend: Python simulator (serves WS on /ws on port 8000)
-python pysim/server.py
+```bash
+# 1. backend: the web server and APIs on port 8000
+python3 pysim/server.py
 
-# 2. frontend: Vite dev server with HMR (5173)
+# 2. frontend: Vite dev server with hot reload (5173); /api is proxied to 8000
 cd frontend
-npm install
 npm run dev
 ```
 
-Open the printed Vite URL (typically <http://localhost:5173/>). The
-frontend's WebSocket client connects to `ws://localhost:8000/ws` in
-dev and the page's own host (`wss://`) in production.
-
-## Status
-
-The Raspberry Pi demo is the current deliverable. The next phase scaffolds
-the IoT pipeline under `iot/` — Mosquitto broker, MQTT normaliser,
-telemetry logger, and ESP32 thermal-sensor firmware placeholder —
-keyed by the same asset register so it slots in alongside the
-simulator without replacing it.
+Open the printed Vite URL (typically <http://localhost:5173/>).
 
 ## Licence
 

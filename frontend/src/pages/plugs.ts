@@ -16,7 +16,7 @@
  * they are always escaped before reaching innerHTML.
  */
 
-import { COMPONENTS, WORKSTATIONS, targetId, targetLabel } from "../data/workstations";
+import { COMPONENTS, DSL_DEVICES, WORKSTATIONS, targetId, targetLabel } from "../data/workstations";
 import {
   allocatePlug,
   api,
@@ -165,7 +165,9 @@ function stationSelect(s: PlugStatus, topic: string): string {
   const options = WORKSTATIONS.map((ws) => split.has(ws.id)
     ? `<optgroup label="${ws.label} (split)">${COMPONENTS.map((c) =>
         option(targetId(ws.id, c.id), `${ws.label} · ${c.label}`)).join("")}</optgroup>`
-    : option(ws.id, ws.label)).join("");
+    : option(ws.id, ws.label)).join("")
+    + `<optgroup label="DSL Lab">${DSL_DEVICES.map((d) =>
+        option(d.id, `DSL Lab · ${d.label}`)).join("")}</optgroup>`;
   // An allocation kept for a station's other mode is still selectable.
   const stationId = current.split(":")[0];
   const inactive = current && split.has(stationId) !== current.includes(":")
@@ -190,9 +192,9 @@ function render(root: HTMLElement): void {
 
   notice.hidden = !!s?.available;
   if (!s) {
-    notice.innerHTML = "<strong>Smart plugs are unavailable.</strong> This server has no plug support. Start it with <code>./run.sh --no-docker</code>.";
+    notice.innerHTML = "<strong>Smart plugs are unavailable.</strong> This server has no plug support. Start it with <code>./run.sh</code>.";
   } else if (!s.available) {
-    notice.innerHTML = `<strong>Smart plugs are unavailable.</strong> ${esc(s.error)}. Start the site with <code>./run.sh --no-docker</code> after running <code>./setup.sh</code>.`;
+    notice.innerHTML = `<strong>Smart plugs are unavailable.</strong> ${esc(s.error)}. Start the site with <code>./run.sh</code> after running <code>./setup.sh</code>.`;
   }
 
   const plugs = s?.plugs ?? [];
@@ -325,7 +327,7 @@ async function scan(root: HTMLElement): Promise<void> {
         </div>
         <input class="search-input" type="text" maxlength="32" placeholder="Name, e.g. Bench 01 PSU">
         ${profileSelect}
-        <button class="btn" data-action="setup" ${auto ? "" : "disabled title=\"Needs ./run.sh --no-docker\""}
+        <button class="btn" data-action="setup" ${auto ? "" : "disabled title=\"Needs ./run.sh\""}
                 title="The Pi joins the plug itself. Its Wi-Fi drops for about a minute, and the Pi 5 firmware often cannot connect.">Try automatic</button>
       </div>`).join("");
     const waitingRows = r.unconfigured.map((u) => `

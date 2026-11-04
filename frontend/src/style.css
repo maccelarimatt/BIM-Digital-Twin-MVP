@@ -1703,55 +1703,25 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 /* ------------------------------------------------------------------ */
-/* 6. TWIN CHOOSER + VLC ROOM (site.ts, pages/sensing.ts, pages/room.ts) */
+/* 6. VLC ROOM (pages/sensing.ts, pages/room.ts, Overview and twin summaries) */
 /* ------------------------------------------------------------------ */
 
-.site-chooser {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 22px;
-  padding: 32px 16px;
-  background: var(--bg);
-}
-.site-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 300px));
-  gap: 16px;
-}
-@media (max-width: 700px) { .site-options { grid-template-columns: minmax(0, 1fr); width: 100%; } }
-.site-option {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  text-align: left;
-  padding: 20px 22px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-top: 3px solid var(--accent-line);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-  transition: background 100ms, border-color 100ms;
-}
-.site-option:hover:not(:disabled) { background: var(--card-bg-hover); border-color: var(--border-strong); }
-.site-option:disabled { cursor: not-allowed; opacity: 0.6; border-top-color: var(--border-strong); }
-.site-option-title { font-size: 20px; font-weight: 700; }
-.site-option-summary { font-size: 14px; color: var(--text-dim); line-height: 1.5; }
-.switch-site { white-space: nowrap; }
+.page-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.vlc-summary { margin-bottom: 16px; }
+.vlc-summary .kpi-row { margin: 0; padding: 0 18px 16px; }
+.twin-vlc-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+#twin-info > .twin-vlc-links { margin: 0 0 12px; }
 
 /* Sensing page */
 .page-sensing .vlc-card { margin-bottom: 16px; }
 .page-sensing .grid-2 > .vlc-card { margin-bottom: 0; }
-:root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.page-sensing .kpi-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 @media (max-width: 1200px) {
-  :root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .page-sensing .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
-  :root[data-site="vlc"] .page-sensing .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page-sensing .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .vlc-receivers {
@@ -1851,7 +1821,6 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .vlc-label-pred { border-color: #22d3ee; font-weight: 700; font-size: 12px; }
 @media (max-width: 700px) {
   .vlc-label { font-size: 10px; }
-  .switch-site { padding: 4px 8px; font-size: 12px; }
 }
 
 /* VLC room camera (roomCamera.ts): the IMX477 stream is 4:3. */

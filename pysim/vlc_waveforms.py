@@ -2,8 +2,8 @@
 Bounded plots and spectral estimates from timestamped photodiode samples.
 
 Ported from LightNet-Sense (sensing/rx_waveforms.py, Nidal Boorany and
-Talhah Patelia). Each wall receiver sends 4,000 timestamped sample pairs per
-second; this keeps the last ten seconds per photodiode and reports:
+Talhah Patelia). Each wall receiver sends 4,000 sample pairs per second;
+this keeps the last ten seconds per photodiode and reports:
 
   - a peak-preserving reduced plot of the requested window
   - mean and AC RMS (standard deviation) over the latest four seconds, the
@@ -15,7 +15,7 @@ A window of 0 skips the plot, for callers that only need the statistics.
 
 statistics_since() sums the samples that arrived after a given host time,
 however long that takes to fill. The position model uses it so a lossy
-mesh link makes a capture slower rather than impossible.
+Wi-Fi link makes a capture slower rather than impossible.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class PhotodiodeWaveform:
         self.max_points = max(16, max_points)
         self._frames: deque[tuple[np.ndarray, np.ndarray]] = deque()
         # (host arrival time, valid samples, sum, sum of squares) per block;
-        # about 60 s at the standard 125 blocks per second.
+        # about 13 minutes at the standard 10 blocks per second.
         self._sums: deque[tuple[float, int, float, float]] = deque(maxlen=8000)
         self._rate = 0
         self._lock = threading.Lock()
@@ -51,9 +51,10 @@ class PhotodiodeWaveform:
         variance = max(0.0, sum(b[3] for b in blocks) / count - mean * mean)
         return {"samples": count, "mean_mv": round(mean, 4), "rms_ac_mv": round(math.sqrt(variance), 4)}
 
-    def ingest(self, times_us: list[int], millivolts: list[int | None], nominal_rate: int) -> None:
+    def ingest(self, times_us: np.ndarray, millivolts: np.ndarray, nominal_rate: int) -> None:
+        """Sample times in microseconds and voltages in mV (NaN: no reading)."""
         times = np.asarray(times_us, dtype=np.int64)
-        values = np.asarray([np.nan if v is None else v for v in millivolts], dtype=float)
+        values = np.asarray(millivolts, dtype=float)
         if times.size == 0:
             return
         finite = values[np.isfinite(values)]

@@ -1,33 +1,19 @@
 /**
- * Minimal hash-based router. Each twin (see site.ts) has its own routes;
- * setSiteRoutes() picks the set once the twin is known.
+ * Minimal hash-based router. NAV_ROUTES are the header tabs; "room" (the
+ * VLC room in 3D) is opened from the VLC Room and Digital Twin pages.
  *
  * Using hash rather than history-API paths keeps the deploy story
  * simple: no server rewrite rules needed, works over `file://`, works
  * behind any CDN.
  */
 
-import type { Site } from "./site";
-
-export type Route = "overview" | "assets" | "plugs" | "twin" | "sensing" | "room";
-export const SITE_ROUTES: Record<Site, readonly Route[]> = {
-  lab: ["overview", "assets", "plugs", "twin"],
-  vlc: ["sensing", "room"],
-};
-
-let routes: readonly Route[] = SITE_ROUTES.lab;
-
-export function setSiteRoutes(site: Site): void {
-  routes = SITE_ROUTES[site];
-}
-
-export function siteRoutes(): readonly Route[] {
-  return routes;
-}
+export type Route = "overview" | "twin" | "sensing" | "room" | "assets" | "plugs";
+export const ROUTES: readonly Route[] = ["overview", "twin", "sensing", "room", "assets", "plugs"];
+export const NAV_ROUTES: readonly Route[] = ["overview", "twin", "sensing", "assets", "plugs"];
 
 export function currentRoute(): Route {
   const raw = location.hash.replace(/^#\/?/, "");
-  return (routes as readonly string[]).includes(raw) ? (raw as Route) : routes[0];
+  return (ROUTES as readonly string[]).includes(raw) ? (raw as Route) : ROUTES[0];
 }
 
 export function navigate(route: Route): void {

@@ -33,6 +33,7 @@ from pathlib import Path
 import plugs
 import sensors
 import status_settings
+import vlc
 
 
 logger = logging.getLogger("pysim.assistant")
@@ -69,6 +70,12 @@ COMPONENT_LABELS = {
     "oscilloscope": "oscilloscope",
     "power_supply": "DC power supply",
     "function_generator": "function generator",
+}
+DSL_LABELS = {
+    "dsl_monitor_1": "DSL Lab monitor 1",
+    "dsl_monitor_2": "DSL Lab monitor 2",
+    "dsl_vlc_lights": "DSL Lab VLC room lights",
+    "dsl_oscilloscope": "DSL Lab oscilloscope",
 }
 
 
@@ -208,6 +215,8 @@ def _plug_line(p: dict) -> str:
 
 
 def _target_name(target: str) -> str:
+    if target in DSL_LABELS:
+        return DSL_LABELS[target]
     station, _, component = target.partition(":")
     name = station.replace("workstation_", "Station ")
     return f"{name} {COMPONENT_LABELS.get(component, component)}" if component else name
@@ -263,7 +272,7 @@ def snapshot() -> str:
     split = set(s.get("split", []))
     active = {t: topic for t, topic in s["stations"].items()
               if (":" in t) == (t.partition(":")[0] in split)}
-    fed_stations = {t.partition(":")[0] for t in active}
+    fed_stations = {t.partition(":")[0] for t in active if t.startswith("workstation_")}
     lines.append(f"Workstations: {plugs.STATION_COUNT} in total; {len(fed_stations)} have a plug "
                  f"allocated; the rest have no plug and show no data (grey).")
     if split:
@@ -272,7 +281,36 @@ def snapshot() -> str:
     for target in sorted(active):
         lines.append(f"- {_target_name(target)}: plug {active[target]}, "
                      f"{_target_status(by_topic.get(active[target]))}.")
+    lines.extend(_vlc_lines())
     return "\n".join(lines)
+
+
+def _vlc_lines() -> list[str]:
+    """The VLC room's boards, from the same broker as the plugs."""
+    v = vlc.network.snapshot(0)
+    if not v["available"] or not v["connected"]:
+        return [f"VLC room: NOT CONNECTED. {v['message']}"]
+    lines = ["VLC room (LightNet-Sense, in the lab's north-east pocket):"]
+    for rx in v["receivers"]:
+        fitted = [p for p in rx["photodiodes"] if p["installed"]]
+        readings = ", ".join(
+            f"{p['side']} {p['mv']} mV" + (f" at {p['waveform']['frequency_hz']} Hz"
+                                         if p["waveform"].get("frequency_hz") else "")
+            for p in fitted if p["mv"] is not None)
+        lines.append(f"- {rx['wall'] or 'Unmapped'} wall receiver {rx['mac']}: {rx['status']}"
+                     + (f"; {readings}" if readings and rx["status"] == "live" else "") + ".")
+    if not v["receivers"]:
+        lines.append("- No wall receivers have reported.")
+    for c in v["ceilings"]:
+        leds = ", ".join(f"{l['location'] or 'GPIO ' + str(l['gpio'])} {l['frequency_hz']} Hz"
+                         for l in c["leds"])
+        sensor = c["sensor"]
+        env = (f"{sensor['temperature_c']} °C, {sensor['humidity_percent']}% humidity"
+               if sensor["status"] == "ok" else f"AM2301 {sensor['status']}")
+        lines.append(f"- Ceiling ESP {c['mac']}: {c['status']}; {env}; LEDs: {leds}.")
+    if not v["ceilings"]:
+        lines.append("- The ceiling ESP has not reported.")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +343,20 @@ Pages (tabs along the top):
   stations with online plugs (in use, idle or switched off), offline plugs
   or no plug; "Show every matching station" shows their labels without
   opening each table. "Edit" on the sidebar's "Power status" legend changes
-  the in-use threshold and colours for every screen.
+  the in-use threshold and colours for every screen. The "DSL Lab" label in
+  the north-east pocket, by the VLC room, opens its devices: two monitors,
+  the VLC room lights and an oscilloscope, each on its own plug. Click a
+  device (or choose it under "DSL Lab" in the sidebar's "Station" dropdown)
+  to open it in the same panel as a station: readings, on/off switch and
+  plug picker. Smart Plugs also lists them in its Station column. The
+  sidebar's "VLC room" block summarises the room and links to it.
+- VLC Room: the LightNet-Sense visible-light sensing room. Each wall
+  receiver's photodiodes (voltage, waveform, measured frequency), the six
+  ceiling LED transmitters (set each one's frequency, 1-1000 Hz), the
+  ceiling AM2301 temperature and humidity, the ceiling camera with people
+  tracking, and the light-sensing position model (empty-room reference,
+  captures on the floor marks, Train, live prediction). "Room in 3D" shows
+  the room model with the LEDs, photodiodes and the live position.
 
 Splitting a station: by default a station is one unit on one plug. Turning
 on "Split into components" (Digital Twin station panel or the Split switch
@@ -332,22 +383,23 @@ Wi-Fi often cannot, and it pauses the hotspot for about a minute.
 A long press on the plug's button factory-resets it (reopens setup mode).
 
 Starting the site (on the Pi, in the project folder):
-- ./run.sh --no-docker : the normal way. Serves the site on the lab hotspot
-  with live sensors, camera and smart plugs. Leave it running; Ctrl+C stops.
-- ./run.sh : Docker build. It CANNOT reach the sensor, camera or plugs.
-- ./run.sh --no-docker --no-hotspot : only on the Pi itself.
+- ./run.sh : the normal way. Serves the site on the lab hotspot with live
+  sensors, cameras, smart plugs and the VLC room. Leave it running; Ctrl+C
+  stops.
+- ./run.sh --no-hotspot : only on the Pi itself.
 - ./setup.sh : one-time install of dependencies (then reboot).
 
 Troubleshooting:
-- Sensor shows no data: check the site was started with --no-docker. On the
-  Pi run `i2cdetect -y 1`; the BME280 should show as 76 (or 77). If it is
+- Sensor shows no data: on the Pi run `i2cdetect -y 1`; the BME280 should show as 76 (or 77). If it is
   missing, check the four wires: VCC to pin 1 (3.3 V), GND to pin 6, SDA to
   pin 3, SCL to pin 5, then shut the Pi down and unplug it for 10 s. The site
   re-checks for the sensor every 15 seconds, so no restart is needed after.
 - Plug "offline": it is unpowered, out of hotspot range, or the hotspot is
   down. Plugs reconnect by themselves within about a minute of power returning.
-- "Broker offline" / plugs unavailable: the site was not started with
-  ./run.sh --no-docker, or mosquitto is not installed (run ./setup.sh).
+- "Broker offline" / plugs or VLC room unavailable: the site was not started
+  with ./run.sh, or mosquitto is not installed (run ./setup.sh).
+- VLC room shows "No ESPs reporting": the boards are unpowered, out of
+  hotspot range, or not yet flashed with the MQTT firmware in vlc_firmware/.
 - Station shows no data: no plug is allocated to it, or (when split) to its
   instruments.
 - Phones reach the site only over the lab hotspot, at http://10.42.0.1/.

@@ -1,5 +1,5 @@
 /**
- * VLC room -- Digital Twin page.
+ * VLC room in 3D, opened from the VLC Room page and the lab's Digital Twin.
  *
  * The LightNet-Sense room model (from the team's Blender reconstruction)
  * with the measured sensing installation overlaid and kept live:
@@ -25,6 +25,7 @@ import {
   compareEstimates,
   comparisonHtml,
   escapeHtml as esc,
+  headingText,
   onVlc,
   vlcUnreachable,
   type VlcMark,
@@ -60,6 +61,25 @@ function blockFigure(material: THREE.Material): THREE.Group {
   block(0.24, 0.24, 0.24, 0, 1.55);      // head
   return figure;
 }
+
+/** Marks a figure's front: a nose on the head and an arrow on the floor,
+ * both pointing +Z. Hidden while the heading is unknown. */
+function facingMarker(material: THREE.Material): THREE.Group {
+  const marker = new THREE.Group();
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.06), material);
+  nose.position.set(0, 1.55, 0.15);
+  const arrow = new THREE.Shape();
+  arrow.moveTo(-0.14, 0.22);
+  arrow.lineTo(0, 0.5);
+  arrow.lineTo(0.14, 0.22);
+  arrow.closePath();
+  const floor = new THREE.Mesh(new THREE.ShapeGeometry(arrow), material);
+  // The shape is drawn in x-y; laying it flat turns its +y into +Z.
+  floor.rotation.x = Math.PI / 2;
+  floor.position.y = 0.02;
+  marker.add(nose, floor);
+  return marker;
+}
 const TOGGLES_KEY = "room.toggles";
 
 let mounted = false;
@@ -79,6 +99,10 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
           <h2 class="twin-title">VLC room · LightNet-Sense</h2>
         </div>
       </header>
+      <div class="twin-vlc-links">
+        <a class="btn" href="#/twin">‹ Lab twin</a>
+        <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
+      </div>
       <section class="info-block" aria-label="Light-sensing position">
         <div class="station-legend-title">Light-sensing position</div>
         <div id="room-position" class="vlc-pred muted">Waiting for the Pi…</div>
@@ -308,7 +332,9 @@ function buildOverlay(group: THREE.Group): Overlay {
   group.add(figure);
 
   // Camera-tracked people: one block figure per confirmed track.
-  const cameraPeople = new Map<string, { figure: THREE.Group; text: CSS2DObject; mat: THREE.MeshStandardMaterial }>();
+  const cameraPeople = new Map<string, {
+    figure: THREE.Group; facing: THREE.Group; text: CSS2DObject; mat: THREE.MeshStandardMaterial;
+  }>();
   const updateCameraPeople = (s: VlcStatus) => {
     const tracks = s.people?.tracks ?? [];
     const live = new Set(tracks.map((t) => t.id));
@@ -324,18 +350,23 @@ function buildOverlay(group: THREE.Group): Overlay {
       if (!entry) {
         const mat = new THREE.MeshStandardMaterial({ color: COLOURS.camera, transparent: true });
         const fig = blockFigure(mat);
+        const facing = facingMarker(new THREE.MeshBasicMaterial({ color: COLOURS.camera, side: THREE.DoubleSide }));
+        fig.add(facing);
         const text = label("", "vlc-label-camera");
         text.position.set(0, 1.85, 0);
         fig.add(text);
         group.add(fig);
-        entry = { figure: fig, text, mat };
+        entry = { figure: fig, facing, text, mat };
         cameraPeople.set(track.id, entry);
       }
       entry.figure.position.set(track.position.x, 0, track.position.z);
+      entry.figure.rotation.y = track.heading?.rotationY ?? 0;
+      entry.facing.visible = track.heading !== null;
       // An occluded (predicted, not seen this frame) track fades.
       entry.mat.opacity = track.visibility === "observed" ? 1 : 0.4;
       entry.text.visible = labelsOn;
       entry.text.element.textContent = `Camera · ${track.id.replace("person-", "person ")}`
+        + (track.heading ? ` · facing ${headingText(track.heading).split(" · ")[0]}` : "")
         + (track.visibility === "observed" ? "" : " (not seen)");
     }
   };

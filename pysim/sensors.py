@@ -2,15 +2,14 @@
 Host hardware readers for the electronics-lab digital twin.
 
 Two independent sources, each of which degrades to "unavailable"
-rather than raising, so the same server binary runs unchanged on a
-Raspberry Pi with hardware attached and on a cloud host with none:
+rather than raising, so the same server runs unchanged on a Raspberry
+Pi with hardware attached and on a machine with none:
 
   - BME280 (temperature / pressure / humidity) over I2C.
   - Raspberry Pi camera stills via picamera2.
 
 The BME280 reader deliberately talks to /dev/i2c-N through
-fcntl.ioctl rather than smbus2, which keeps pysim's runtime
-dependency list empty (see pysim/requirements.txt).
+fcntl.ioctl rather than smbus2, so it needs no extra package.
 
 Both readers are safe to call from the server's request threads:
 each holds its own lock, and sensor reads are cached briefly so a

@@ -43,11 +43,12 @@ readonly HOTSPOT_SSID="${HOTSPOT_SSID:-BidvestTwinLab}"
 readonly HOTSPOT_PASSWORD="${HOTSPOT_PASSWORD:-BidvestTwin}"
 readonly HOTSPOT_ADDRESS="${HOTSPOT_ADDRESS:-10.42.0.1}"
 # Optional second address on the hotspot interface (CIDR), for a device with
-# a fixed address from another network: the LightNet-Sense camera Pi keeps
-# 192.168.1.50 with gateway 192.168.1.1, so HOTSPOT_EXTRA_ADDRESS=192.168.1.1/24.
+# a fixed address from another network, e.g. 192.168.1.1/24 for one set to
+# 192.168.1.x. Nothing in the twin needs it: the VLC boards and camera use DHCP.
 readonly HOTSPOT_EXTRA_ADDRESS="${HOTSPOT_EXTRA_ADDRESS:-}"
 # Set to 1 to hold the client on its current access point while the hotspot
-# runs (see pin_access_point). Off by default; the VLC room uses it.
+# runs (see pin_access_point). Off by default; worth turning on while the VLC
+# room's receivers stream, since a roam briefly cuts off the hotspot.
 readonly HOTSPOT_PIN_CLIENT="${HOTSPOT_PIN_CLIENT:-0}"
 
 die() {
@@ -140,12 +141,47 @@ band_lock() {
   fi
   nmcli device wifi rescan ifname "$WIFI_INTERFACE" >/dev/null 2>&1 || true
   sleep 4
-  if ! nmcli --wait 60 connection up "$con" >/dev/null; then
+  if ! nmcli --wait 40 connection up "$con" >/dev/null && ! join_other_access_point "$con"; then
     band_restore
     nmcli --wait 60 connection up "$con" >/dev/null || true
     die "\"$con\" has no reachable 2.4 GHz access point; the plugs cannot use a 5 GHz hotspot."
   fi
   pin_access_point "$con"
+}
+
+# The client network's 2.4 GHz access points, strongest first (BSSIDs).
+access_points_24() {
+  local ssid=$1 line
+  nmcli -t -f FREQ,SIGNAL,BSSID,SSID device wifi list ifname "$WIFI_INTERFACE" 2>/dev/null \
+    | while IFS= read -r line; do
+        [[ "$line" =~ ^([0-9]+)\ MHz:([0-9]+):(([0-9A-Fa-f]|\\:)+):(.*)$ ]] || continue
+        (( BASH_REMATCH[1] < 3000 )) || continue
+        [[ "${BASH_REMATCH[5]//\\:/:}" == "$ssid" ]] || continue
+        printf '%s %s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]//\\:/:}"
+      done | sort -rn | awk '{ print $2 }'
+}
+
+# Some access points steer dual-band clients to 5 GHz by refusing them on
+# 2.4 GHz, so the strongest 2.4 GHz access point can turn the Pi away
+# (Wits: status 16 rejects). Try each of the network's 2.4 GHz access points
+# in turn, strongest first. The BSSID pin used for this stays only when the
+# client is meant to be held (HOTSPOT_PIN_CLIENT=1); band_restore puts the
+# saved one back either way.
+join_other_access_point() {
+  local con=$1 ssid bssid
+  ssid="$(nmcli -g 802-11-wireless.ssid connection show "$con")"
+  nmcli device wifi rescan ifname "$WIFI_INTERFACE" >/dev/null 2>&1 || true
+  sleep 4
+  for bssid in $(access_points_24 "$ssid"); do
+    printf 'Trying "%s" access point %s...\n' "$ssid" "$bssid"
+    nmcli connection modify --temporary "$con" 802-11-wireless.bssid "$bssid"
+    if nmcli --wait 30 connection up "$con" >/dev/null; then
+      [[ "$HOTSPOT_PIN_CLIENT" == 1 ]] \
+        || nmcli connection modify --temporary "$con" 802-11-wireless.bssid ""
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Hold the client on the access point it is using while the hotspot runs.

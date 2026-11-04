@@ -2,27 +2,35 @@
 Camera people tracking in the VLC room, for comparison with the light-sensing
 position estimate.
 
-Ported from LightNet-Sense (web/api/box_detection.py CameraLineariser and
-web/api/person_detection.py, Nidal Boorany and Talhah Patelia): their
-classical detector, which needs no learned model.
+The foreground detector is ported from LightNet-Sense
+(web/api/person_detection.py, Nidal Boorany and Talhah Patelia): their
+classical detector, which needs no learned model. The camera geometry is
+our own calibration (CameraCalibration below).
 
-  1. Each ceiling-camera still (vlc_camera.py) is decoded and rectified,
-     treating the ultra-wide lens as an equidistant fisheye with the
-     published 140 x 102.6 degree field of view.
+  1. Each ceiling-camera still (vlc_camera.py) is decoded and used as it
+     comes, fisheye and all: the calibrated lens model gives every pixel its
+     viewing ray in the room, so nothing is resampled or cropped at the
+     edges. Only pixels looking into the room (floor to head height) count.
   2. It is compared with an empty-room camera reference. A robust global
      colour offset absorbs small exposure changes; shadow-like darkening
      cannot seed a person, and two-threshold connectivity plus morphology
      keeps whole bodies together.
-  3. Each person's distance-weighted core is projected onto the floor: the
-     room fills a fixed rectangle of the rectified frame, and the camera ray
-     is cut at an effective body height of 1.2 m to undo parallax.
+  3. Each person is placed on the floor. Near the camera, the ray through
+     the silhouette's distance-weighted core is cut at an effective body
+     height of 1.2 m. Further out, where the camera sees people from the
+     side, the feet (the silhouette's end nearest the camera) take over,
+     which also places someone whose head is cut off by the frame edge.
   4. Constant-velocity Kalman tracks are confirmed over two frames and
      dropped after three frames of clear absence.
+  5. Each track's heading is the direction it walks. Standing still close
+     under the camera, where a body is seen from above, the shoulder line
+     refines it (facing is across the shoulders; the walking direction
+     settles which way). Otherwise the last heading is held, with its age.
 
-The positions are approximate: the lens profile is from the specification,
-not a checkerboard calibration, and the room rectangle was set by the team.
-Nothing is invented when the camera, OpenCV or the reference is missing;
-the status says which.
+Positions are good to about 0.1 to 0.2 m, and headings only when someone
+has walked; a person who has stood still since appearing has none. Nothing
+is invented when the camera, OpenCV or the reference is missing; the status
+says which.
 
 Tracking runs about twice a second, and only while someone has /api/vlc
 open, so an idle twin adds no load to the Pi or the hotspot.
@@ -32,9 +40,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
+from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -55,7 +65,7 @@ logger = logging.getLogger("pysim.vlc.people")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("VLC_DATA_DIR") or _REPO_ROOT / "data" / "vlc")
 REFERENCE_PATH = DATA_DIR / "camera-reference.npz"
-FRAME_SPACE = "lens-rectified fixed camera frame"
+FRAME_SPACE = "raw calibrated fisheye frame"
 TRACK_INTERVAL_SECONDS = 0.5
 # Track only while a page is polling /api/vlc.
 IDLE_AFTER_SECONDS = 15.0
@@ -63,67 +73,116 @@ INSTALL_HINT = "OpenCV is not installed on this host (sudo apt install python3-o
 
 
 # ---------------------------------------------------------------------------
-# Lens rectification
+# Camera model
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class CameraLinearisationConfig:
-    """Equidistant-fisheye profile from the lens specification; the four
-    distortion terms can take a checkerboard calibration later."""
-    horizontal_fov_degrees: float = 140.0
-    vertical_fov_degrees: float = 102.6
-    distortion: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
-    balance: float = 0.0
+class CameraCalibration:
+    """OpenCV fisheye model of the ceiling camera at 960 x 720, and its pose
+    in the room frame (west +X, up +Y, north +Z, metres, origin at the floor
+    centre; the light-sensing marks use the same frame).
+
+    Fitted on 29 October 2026 to a still of the empty room, against the room
+    model's geometry: the two taped marks, the fire extinguisher, the
+    north-east floor corner and the traced bases of the east and north walls
+    (2.1 px RMS). The two concrete columns, left out of the fit, land on
+    their model positions. The camera hangs 2.24 m above the floor, 0.35 m
+    east and 0.43 m south of the room centre, tilted 8 degrees from straight
+    down. Refit if the camera is moved or re-aimed.
+    """
+    name: str = "2026-10-29"
+    width: int = 960
+    height: int = 720
+    focal: float = 354.31
+    centre: tuple[float, float] = (506.10, 328.80)
+    distortion: tuple[float, float, float, float] = (0.02118, 0.0, 0.0, 0.0)
+    # Room to camera: Rodrigues rotation and translation.
+    rotation: tuple[float, float, float] = (-1.31913, -1.20920, 1.32264)
+    translation: tuple[float, float, float] = (-0.54930, 0.62176, 2.15393)
 
 
-class CameraLineariser:
-    """Remap ultra-wide frames to a rectilinear, line-preserving view."""
+class CameraModel:
+    """Viewing rays of the calibrated camera, per pixel, in the room frame."""
 
-    def __init__(self, config: CameraLinearisationConfig = CameraLinearisationConfig()):
-        self.config = config
+    def __init__(self, calibration: CameraCalibration = CameraCalibration()):
+        self.calibration = calibration
+        rotation, _ = cv2.Rodrigues(np.array(calibration.rotation, np.float64))
+        self._rotation = rotation
+        self.position = -rotation.T @ np.array(calibration.translation, np.float64)
+        self.ground = self.position[[0, 2]]
         self._shape: tuple[int, int] | None = None
-        self._maps: tuple[np.ndarray, np.ndarray] | None = None
+        self._rays: np.ndarray | None = None
+        self._room_mask: np.ndarray | None = None
 
-    def linearise(self, frame: np.ndarray) -> np.ndarray:
-        height, width = frame.shape[:2]
-        if self._shape != (width, height):
-            self._maps = self._build_maps(width, height)
-            self._shape = (width, height)
-        return cv2.remap(frame, *self._maps, interpolation=cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_CONSTANT)
+    def rays(self, shape) -> np.ndarray:
+        """Room-frame direction of every pixel's ray (rows x columns x 3)."""
+        height, width = shape[:2]
+        if self._shape != (height, width):
+            c = self.calibration
+            if abs(width * c.height - height * c.width) > width:
+                raise ValueError(f"camera frames are {width} x {height}; the calibration is for "
+                                 f"{c.width} x {c.height}")
+            scale = width / c.width
+            intrinsic = np.array([[c.focal * scale, 0, c.centre[0] * scale],
+                                  [0, c.focal * scale, c.centre[1] * scale], [0, 0, 1]])
+            pixels = np.stack(np.meshgrid(np.arange(width, dtype=np.float64),
+                                          np.arange(height, dtype=np.float64)), axis=-1)
+            normalised = cv2.fisheye.undistortPoints(
+                pixels.reshape(-1, 1, 2), intrinsic, np.array(c.distortion, np.float64)).reshape(-1, 2)
+            camera_rays = np.column_stack([normalised, np.ones(len(normalised))])
+            self._rays = (camera_rays @ self._rotation).reshape(height, width, 3).astype(np.float32)
+            self._room_mask = None
+            self._shape = (height, width)
+        return self._rays
 
-    def _build_maps(self, width: int, height: int):
-        h_half = np.deg2rad(self.config.horizontal_fov_degrees / 2)
-        v_half = np.deg2rad(self.config.vertical_fov_degrees / 2)
-        # Equidistant lens: radius is proportional to angle, so the focal
-        # lengths are pixels per radian.
-        intrinsic = np.array([[(width / 2) / h_half, 0.0, width / 2],
-                              [0.0, (height / 2) / v_half, height / 2],
-                              [0.0, 0.0, 1.0]])
-        distortion = np.asarray(self.config.distortion, dtype=np.float64).reshape(4, 1)
-        rectified = cv2.fisheye.estimateNewCameraMatrixForUndistortRectify(
-            intrinsic, distortion, (width, height), np.eye(3),
-            balance=self.config.balance, new_size=(width, height), fov_scale=1.0)
-        return cv2.fisheye.initUndistortRectifyMap(
-            intrinsic, distortion, np.eye(3), rectified, (width, height), cv2.CV_32FC1)
+    def at_height(self, rays: np.ndarray, height: float) -> np.ndarray:
+        """Room (x, z) where rays cross the horizontal plane at `height`;
+        NaN for rays that do not reach it (pointing level or upwards)."""
+        rays = np.asarray(rays, np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            distance = (height - self.position[1]) / rays[..., 1]
+        distance = np.where(rays[..., 1] < -1e-3, distance, np.nan)
+        return self.ground + distance[..., None] * rays[..., [0, 2]]
+
+    def room_mask(self, shape, config: "PersonConfig") -> np.ndarray:
+        """Pixels whose ray passes over the room between the floor and head
+        height: everything else (walls, tarps, beyond) cannot be a person
+        in the room."""
+        rays = self.rays(shape)
+        if self._room_mask is None:
+            inside = np.zeros(rays.shape[:2], bool)
+            half_x = config.room_width / 2 + config.room_margin
+            half_z = config.room_depth / 2 + config.room_margin
+            for height in np.linspace(0, config.head_height, 5):
+                p = self.at_height(rays, height)
+                with np.errstate(invalid="ignore"):
+                    inside |= (np.abs(p[..., 0]) <= half_x) & (np.abs(p[..., 1]) <= half_z)
+            self._room_mask = inside
+        return self._room_mask
 
 
 # ---------------------------------------------------------------------------
-# Floor projection
+# Floor position and body axis
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class PersonConfig:
-    # Normalised rectangle the room occupies in the rectified frame.
-    room_bounds: tuple[float, float, float, float] = (0.234, 0.16, 0.938, 0.84)
     room_width: float = 3.93
     room_depth: float = 4.60
-    camera_height: float = 2.50
-    camera_x: float = 0.0
-    camera_z: float = 0.0
+    # Silhouettes may reach this far past the walls (arms, leaning).
+    room_margin: float = 0.15
+    head_height: float = 1.9
     # Effective height of the silhouette core, not a person's measured height.
     effective_height: float = 1.20
     height_variation: float = 0.30
+    # Beyond this floor distance from the camera, the feet take over from
+    # the core (fully at twice it).
+    foot_blend_from: float = 0.8
+    # The shoulder line is only read this close under the camera, where a
+    # body is seen from above rather than from the side.
+    body_axis_within: float = 0.9
+    # Shoulder width over body depth, seen from above, for a usable axis.
+    body_axis_elongation: float = 1.3
     maximum_people: int = 10
     miss_confirmation_frames: int = 3
     stale_seconds: float = 3.0
@@ -132,20 +191,55 @@ class PersonConfig:
     maximum_area_fraction: float = 0.16
 
 
-def project_person(pixel, shape, config: PersonConfig) -> dict:
-    """Intersect a camera ray with the effective-height plane, then drop to
-    the floor. Room frame: west +X, north +Z, origin at the floor centre."""
-    height, width = shape[:2]
-    left, top, right, bottom = config.room_bounds
-    u, v = pixel[0] / width, pixel[1] / height
-    floor = np.array([((v - top) / (bottom - top) - 0.5) * config.room_width,
-                      (0.5 - (u - left) / (right - left)) * config.room_depth])
-    camera = np.array([config.camera_x, config.camera_z])
-    ray = floor - camera
-    position = camera + ray * (1 - config.effective_height / config.camera_height)
+def locate_person(region: np.ndarray, origin: tuple[int, int], cropped: bool,
+                  camera: CameraModel, rays: np.ndarray, config: PersonConfig) -> dict | None:
+    """Floor position (and, close under the camera, shoulder axis) of one
+    silhouette. `region` is its mask inside its bounding box at `origin`."""
+    ys, xs = np.nonzero(region)
+    ys = ys + origin[1]
+    xs = xs + origin[0]
+    blob = rays[ys, xs]
+    # A distance-weighted core is steadier than the centroid under swinging limbs.
+    weights = cv2.distanceTransform(np.pad(region.astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1][region]
+    core_pixel = (int(round(np.sum(ys * weights) / weights.sum())),
+                  int(round(np.sum(xs * weights) / weights.sum())))
+    core = camera.at_height(rays[core_pixel], config.effective_height)
+    # The feet are the silhouette's end nearest the camera's floor point.
+    floor = camera.at_height(blob, 0.0)
+    floor = floor[np.isfinite(floor).all(axis=1)]
+    if not np.isfinite(core).all() and not len(floor):
+        return None
+    foot = None
+    if len(floor):
+        reach = np.linalg.norm(floor - camera.ground, axis=1)
+        foot = np.median(floor[reach <= np.percentile(reach, 8)], axis=0)
+    camera_height = camera.position[1]
+    if foot is None:
+        blend = 0.0
+    elif cropped or not np.isfinite(core).all():
+        blend = 1.0
+    else:
+        distance = np.linalg.norm(core - camera.ground)
+        blend = float(np.clip((distance - config.foot_blend_from) / config.foot_blend_from, 0, 1))
+    position = foot if blend == 1.0 else core if blend == 0.0 else (1 - blend) * core + blend * foot
+    reach = np.linalg.norm(position - camera.ground)
+    # How far the position moves per height_variation of body height: the
+    # core depends on it fully, the feet barely.
+    sensitivity = reach * config.height_variation * (
+        (1 - blend) / (camera_height - config.effective_height) + blend * 0.25 / camera_height)
+
+    body_axis = None
+    if not cropped and blend == 0.0 and reach <= config.body_axis_within:
+        points = camera.at_height(blob[::max(1, len(blob) // 3000)], config.effective_height)
+        points = points[np.isfinite(points).all(axis=1)]
+        if len(points) >= 20:
+            values, vectors = np.linalg.eigh(np.cov(points.T))
+            if values[0] > 0 and values[1] / values[0] >= config.body_axis_elongation ** 2:
+                # Facing is along the minor axis, across the shoulders.
+                body_axis = vectors[:, 0]
     return {"position": {"x": float(position[0]), "y": 0.0, "z": float(position[1])},
-            "heightSensitivityMetres": float(np.linalg.norm(ray) * config.height_variation
-                                             / config.camera_height)}
+            "heightSensitivityMetres": float(sensitivity),
+            "footWeight": blend, "bodyAxis": body_axis}
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +267,20 @@ def _assignment(costs: np.ndarray, miss_cost: float) -> list[tuple[int, int]]:
     return list(solve(0, 0)[1])
 
 
+# Walking: at least this far within the last two seconds, at this speed.
+WALK_DISTANCE = 0.35
+WALK_SPEED = 0.25
+
+
+def _heading_json(vector: np.ndarray, source: str, age: float) -> dict:
+    """Room-frame facing as a three.js rotation about +Y (a figure facing
+    +Z turned by it) and a compass bearing (north 0, east 90)."""
+    dx, dz = float(vector[0]), float(vector[1])
+    return {"rotationY": math.atan2(dx, dz),
+            "bearingDegrees": math.degrees(math.atan2(-dx, dz)) % 360,
+            "source": source, "ageSeconds": round(age, 1)}
+
+
 class _Track:
     def __init__(self, identifier, candidate, now):
         self.id = identifier
@@ -187,6 +295,10 @@ class _Track:
         self.missed_frames = 0
         self.candidate = candidate
         self.observed = True
+        self.history: deque = deque([(now, p["x"], p["z"])], maxlen=12)
+        self.heading: np.ndarray | None = None
+        self.heading_source: str | None = None
+        self.heading_at: float | None = None
 
     def predict(self, now):
         dt = max(.001, min(now - self.updated, 3.))
@@ -206,6 +318,31 @@ class _Track:
         self.hits += 1
         self.missed_frames = 0
         self.observed = True
+        state = self.filter.statePost[:2, 0]
+        self.history.append((now, float(state[0]), float(state[1])))
+        self._update_heading(candidate, now)
+
+    def _turn_to(self, direction, source, now, weight):
+        direction = direction / np.linalg.norm(direction)
+        if self.heading is not None:
+            blended = (1 - weight) * self.heading + weight * direction
+            # Opposite directions cancel: take the new one.
+            direction = blended / np.linalg.norm(blended) if np.linalg.norm(blended) > 1e-3 else direction
+        self.heading, self.heading_source, self.heading_at = direction, source, now
+
+    def _update_heading(self, candidate, now):
+        t, x, z = self.history[-1]
+        recent = [h for h in self.history if t - h[0] <= 2.0]
+        t0, x0, z0 = recent[0]
+        moved = np.array([x - x0, z - z0])
+        distance = float(np.linalg.norm(moved))
+        if t - t0 >= 0.9 and distance >= WALK_DISTANCE and distance / (t - t0) >= WALK_SPEED:
+            self._turn_to(moved, "walking", now, 0.6)
+            return
+        axis = candidate.get("bodyAxis")
+        if axis is not None and self.heading is not None:
+            # The shoulder line says which axis; the last heading says which way.
+            self._turn_to(axis if axis @ self.heading >= 0 else -axis, "standing", now, 0.4)
 
     def serialise(self):
         state = self.filter.statePost[:, 0]
@@ -213,7 +350,10 @@ class _Track:
                 "position": {"x": float(state[0]), "y": 0., "z": float(state[1])},
                 "heightSensitivityMetres": self.candidate["heightSensitivityMetres"],
                 "visibility": "observed" if self.observed else "occluded",
-                "lastSeenAt": self.last_seen, "missedFrames": self.missed_frames}
+                "lastSeenAt": self.last_seen, "missedFrames": self.missed_frames,
+                "fromFeet": self.candidate["footWeight"] >= 0.5,
+                "heading": None if self.heading is None else _heading_json(
+                    self.heading, self.heading_source, self.updated - self.heading_at)}
 
 
 def _inside(point, bbox):
@@ -224,8 +364,10 @@ def _inside(point, bbox):
 class PersonDetector:
     """Fixed-reference foreground detection with temporal association."""
 
-    def __init__(self, reference_path: Path, config: PersonConfig = PersonConfig()):
+    def __init__(self, reference_path: Path, config: PersonConfig = PersonConfig(),
+                 camera: CameraModel | None = None):
         self.config = config
+        self.camera = camera or CameraModel()
         self.path = Path(reference_path)
         self._lock = threading.RLock()
         self._tracks: list[_Track] = []
@@ -339,7 +481,7 @@ class PersonDetector:
     # -- reference ------------------------------------------------------------
 
     def save_reference(self, frame: np.ndarray, source: str) -> dict:
-        metadata = {"roomBounds": list(self.config.room_bounds), "frameSpace": FRAME_SPACE,
+        metadata = {"calibration": self.camera.calibration.name, "frameSpace": FRAME_SPACE,
                     "source": source, "captured": time.time()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.stem + ".tmp.npz")
@@ -367,7 +509,7 @@ class PersonDetector:
             if reference.ndim != 3 or reference.shape[2] != 3 or reference.dtype != np.uint8:
                 raise ValueError("invalid reference image")
             if metadata.get("frameSpace") != FRAME_SPACE or not isinstance(metadata.get("source"), str):
-                raise ValueError("reference must use the fixed rectified frame")
+                raise ValueError("reference must use the raw calibrated frame")
             self._metadata, self._reference, self._signature = metadata, reference, signature
             self._tracks.clear()
             self._merged.clear()
@@ -409,9 +551,15 @@ class PersonDetector:
                               tracks=self._mark_tracks_unobserved())
                 return
             if (source != self._metadata["source"] or frame.shape != self._reference.shape
-                    or tuple(self._metadata.get("roomBounds", ())) != self.config.room_bounds):
+                    or self._metadata.get("calibration") != self.camera.calibration.name):
                 self._publish("reference_mismatch", now,
-                              "Camera source, frame size or room bounds changed; recapture the reference",
+                              "Camera source, frame size or calibration changed; recapture the reference",
+                              tracks=self._mark_tracks_unobserved())
+                return
+            try:
+                rays = self.camera.rays(frame.shape)
+            except ValueError as exc:
+                self._publish("unavailable", now, f"Camera calibration does not fit: {exc}",
                               tracks=self._mark_tracks_unobserved())
                 return
             if self._last_frame is not None and now <= self._last_frame:
@@ -444,6 +592,7 @@ class PersonDetector:
             supported &= seed_counts >= weak_stats[:, cv2.CC_STAT_AREA] * .20
             supported[0] = False
             mask = supported[weak_labels].astype(np.uint8) * 255
+            mask[~self.camera.room_mask(frame.shape, self.config)] = 0
             if self._camera_moved(frame):
                 self._publish("reference_mismatch", now,
                               "The camera view has moved; check the camera, then recapture the reference",
@@ -464,23 +613,20 @@ class PersonDetector:
                 if fraction > self.config.maximum_area_fraction:
                     ambiguous = True
                     continue
-                region = (labels[y:y + h, x:x + w] == label).astype(np.uint8)
-                # A distance-weighted core is steadier than the centroid under swinging limbs.
-                weights = cv2.distanceTransform(np.pad(region, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
-                yy, xx = np.indices(region.shape)
-                pixel = (float(x + np.sum(xx * weights) / weights.sum()),
-                         float(y + np.sum(yy * weights) / weights.sum()))
-                projected = project_person(pixel, frame.shape, self.config)
-                position = projected["position"]
-                if (abs(position["x"]) > self.config.room_width / 2
-                        or abs(position["z"]) > self.config.room_depth / 2):
+                region = labels[y:y + h, x:x + w] == label
+                # Cut off by the frame edge: the core is biased, so the feet place it.
+                cropped = x <= 1 or y <= 1 or x + w >= frame.shape[1] - 1 or y + h >= frame.shape[0] - 1
+                located = locate_person(region, (int(x), int(y)), cropped, self.camera, rays, self.config)
+                if located is None:
                     ambiguous = True
                     continue
-                if x <= 1 or y <= 1 or x + w >= frame.shape[1] - 1 or y + h >= frame.shape[0] - 1:
-                    # A cropped silhouette has a biased core: do not seed from it.
+                position = located["position"]
+                if (abs(position["x"]) > self.config.room_width / 2 + self.config.room_margin
+                        or abs(position["z"]) > self.config.room_depth / 2 + self.config.room_margin):
                     ambiguous = True
                     continue
-                candidates.append({**projected, "pixel": pixel,
+                pixel = (float(x + w / 2), float(y + h / 2))
+                candidates.append({**located, "pixel": pixel,
                                    "bbox": tuple(int(v) for v in (x, y, w, h)), "area": int(area)})
             self._update_tracks(candidates, ambiguous, now)
 
@@ -495,7 +641,6 @@ class PeopleTracking:
     def __init__(self, camera: vlc_camera.RoomCamera, reference_path: Path = REFERENCE_PATH):
         self.camera = camera
         self.available = cv2 is not None
-        self.lineariser = CameraLineariser() if self.available else None
         self.detector = PersonDetector(reference_path) if self.available else None
         self._watched_at = 0.0
         self._stop = threading.Event()
@@ -519,7 +664,7 @@ class PeopleTracking:
         self._watched_at = time.monotonic()
 
     def _frame(self) -> np.ndarray:
-        """The newest camera still, decoded and rectified (BGR)."""
+        """The newest camera still, decoded (BGR)."""
         jpeg, captured = self.camera.snapshot_with_time()
         if captured == self._last_frame_at:
             raise _SameFrame
@@ -527,7 +672,7 @@ class PeopleTracking:
         frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             raise vlc_camera.CameraError("The camera frame could not be decoded.")
-        return self.lineariser.linearise(frame)
+        return frame
 
     def _run(self) -> None:
         while not self._stop.wait(TRACK_INTERVAL_SECONDS):
@@ -555,7 +700,7 @@ class PeopleTracking:
             frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 raise vlc_camera.CameraError("The camera frame could not be decoded.")
-            self.detector.save_reference(self.lineariser.linearise(frame), self.camera.url)
+            self.detector.save_reference(frame, self.camera.url)
         return self.status()
 
     def status(self) -> dict:

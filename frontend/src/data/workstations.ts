@@ -53,13 +53,31 @@ export const COMPONENTS = [
 export type ComponentId = (typeof COMPONENTS)[number]["id"];
 export type Component = (typeof COMPONENTS)[number];
 
-/** Allocation target: "workstation_NN" or "workstation_NN:<component>". */
+/**
+ * Devices in the DSL Lab, the work area by the VLC room in the lab's
+ * north-east pocket (see vlcRoomInLab.ts). Each is one plug target of its
+ * own; the ids match pysim/plugs.py DSL_DEVICES.
+ */
+export const DSL_DEVICES = [
+  { id: "dsl_monitor_1", label: "Monitor 1" },
+  { id: "dsl_monitor_2", label: "Monitor 2" },
+  { id: "dsl_vlc_lights", label: "VLC room lights" },
+  { id: "dsl_oscilloscope", label: "Oscilloscope" },
+] as const;
+
+export type DslDeviceId = (typeof DSL_DEVICES)[number]["id"];
+export type DslDevice = (typeof DSL_DEVICES)[number];
+
+/** Allocation target: "workstation_NN", "workstation_NN:<component>" or
+ * a DSL Lab device id. */
 export function targetId(stationId: string, component?: ComponentId): string {
   return component ? `${stationId}:${component}` : stationId;
 }
 
-/** "Station 01" or "Station 01 · Oscilloscope". */
+/** "Station 01", "Station 01 · Oscilloscope" or "DSL Lab · Monitor 1". */
 export function targetLabel(target: string): string {
+  const dsl = DSL_DEVICES.find((d) => d.id === target);
+  if (dsl) return `DSL Lab · ${dsl.label}`;
   const [stationId, componentId] = target.split(":");
   const station = WORKSTATIONS.find((ws) => ws.id === stationId)?.label ?? stationId;
   const component = COMPONENTS.find((c) => c.id === componentId);
@@ -83,6 +101,10 @@ export interface PlugState {
 
 export interface ComponentState extends PlugState {
   component: Component;
+}
+
+export interface DslDeviceState extends PlugState {
+  device: DslDevice;
 }
 
 export interface StationState extends PlugState {
@@ -138,14 +160,19 @@ function splitSummary(station: Workstation, components: ComponentState[]): Stati
   };
 }
 
-/** One entry per workstation, in catalogue order. */
-export function stationStates(s: PlugStatus | null): StationState[] {
+/** The live state of any allocation target. */
+function targetStates(s: PlugStatus | null): (target: string) => PlugState {
   const byTopic = new Map((s?.plugs ?? []).map((p) => [p.topic, p]));
-  const split = new Set(s?.split ?? []);
-  const stateOf = (target: string) => {
+  return (target) => {
     const topic = s?.stations?.[target] ?? null;
     return plugState(target, topic, topic ? byTopic.get(topic) ?? null : null);
   };
+}
+
+/** One entry per workstation, in catalogue order. */
+export function stationStates(s: PlugStatus | null): StationState[] {
+  const split = new Set(s?.split ?? []);
+  const stateOf = targetStates(s);
   return WORKSTATIONS.map((ws) => {
     const components = COMPONENTS.map((component) => ({
       ...stateOf(targetId(ws.id, component.id)), component,
@@ -158,6 +185,12 @@ export function stationStates(s: PlugStatus | null): StationState[] {
       offlineCount: whole.detail === "Plug offline" ? 1 : 0,
     };
   });
+}
+
+/** One entry per DSL Lab device, in DSL_DEVICES order. */
+export function dslStates(s: PlugStatus | null): DslDeviceState[] {
+  const stateOf = targetStates(s);
+  return DSL_DEVICES.map((device) => ({ ...stateOf(device.id), device }));
 }
 
 export function formatWatts(watts: number | null): string {

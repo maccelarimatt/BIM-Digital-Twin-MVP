@@ -10,7 +10,7 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/assistant[/chat]       help chatbot via a hosted model (pysim/assistant.py)
   - /api/settings/status        station status threshold and colours (pysim/status_settings.py)
   - /api/vlc[...]               VLC room: wall photodiodes, ceiling LEDs and the
-                                position model (pysim/vlc.py, pysim/vlc_position.py)
+                                position model, over MQTT (pysim/vlc.py, pysim/vlc_position.py)
   - /api/vlc/camera.jpg         still from the VLC room's ceiling camera (pysim/vlc_camera.py)
   - /api/vlc/camera/reference   POST: empty-room reference for camera people tracking
                                 (pysim/vlc_people.py)
@@ -21,13 +21,12 @@ access) the endpoints report `available: false` and the dashboard says
 so rather than showing invented values.
 
 Reading hardware requires access to /dev/i2c-N and the libcamera
-stack, so the Pi demo runs this process on the host -- see run.sh
---no-docker. Workstation power comes from the smart plug allocated to
+stack, so this process runs directly on the Pi (run.sh). Workstation power comes from the smart plug allocated to
 each station.
 
 Usage:
     python pysim/server.py              # dev, port 8000, localhost
-    PORT=8080 python pysim/server.py    # cloud host, binds 0.0.0.0
+    PORT=8080 python pysim/server.py    # $PORT set: binds 0.0.0.0
 """
 
 from __future__ import annotations
@@ -257,12 +256,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if path == "/api/vlc":
-            # ?window=<seconds> of waveform plot per photodiode (0 for none).
+            # ?window=<seconds> of waveform plot per photodiode (0 for none);
+            # &track=1 while a VLC room page is open runs camera people tracking.
+            query = parse_qs(urlsplit(self.path).query)
             try:
-                window = float(parse_qs(urlsplit(self.path).query).get("window", ["0.1"])[0])
+                window = float(query.get("window", ["0.1"])[0])
             except ValueError:
                 window = 0.1
-            vlc_people.people.watched()
+            if query.get("track") == ["1"]:
+                vlc_people.people.watched()
             self._send_json({**vlc.network.snapshot(window),
                              "position": vlc_position.manager.status(),
                              "camera": vlc_camera.camera.status(),

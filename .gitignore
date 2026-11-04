@@ -52,3 +52,10 @@ model/exports/cache/
 
 # Large simulation outputs — commit only curated playback files
 simulation/output/raw/
+
+# ESP-IDF build outputs (vlc_firmware/)
+vlc_firmware/*/build/
+vlc_firmware/*/sdkconfig
+vlc_firmware/*/sdkconfig.old
+vlc_firmware/*/dependencies.lock
+vlc_firmware/*/managed_components/

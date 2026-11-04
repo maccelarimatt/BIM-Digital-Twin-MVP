@@ -4,7 +4,8 @@
  * Every figure here is live or explicitly absent. Temperature, pressure,
  * humidity and the camera come from the host's hardware (see
  * pysim/sensors.py); workstation power comes from the smart plugs
- * allocated to stations (see plugsClient.ts). Where no sensor is
+ * allocated to stations (see plugsClient.ts); the VLC room's figures
+ * come from its ESPs and camera (see vlcClient.ts). Where no sensor is
  * attached or no reading has arrived, the card says so instead of
  * showing a value.
  */
@@ -38,6 +39,7 @@ import {
   recordTemperature,
   temperatureHistory,
 } from "../telemetry";
+import { latestVlc, onVlc, vlcSummary, vlcUnreachable, type VlcStatus } from "../vlcClient";
 
 Chart.register(
   BarController, BarElement, CategoryScale,
@@ -179,6 +181,21 @@ export function mountOverviewPage(root: HTMLElement): void {
 
       <div id="kpi-row" class="kpi-row"></div>
 
+      <section class="card vlc-summary">
+        <header class="card-header">
+          <div>
+            <h3>VLC Room</h3>
+            <div class="card-sub">LightNet-Sense · ceiling LED transmitters, wall photodiodes and ceiling camera</div>
+          </div>
+          <div class="page-actions">
+            <span class="pill pill-neutral" id="vlc-summary-pill">Connecting…</span>
+            <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
+            <a class="btn" href="#/room">Room in 3D</a>
+          </div>
+        </header>
+        <div class="kpi-row" id="vlc-summary-kpis"></div>
+      </section>
+
       <div class="grid-2">
         <section class="card chart-card">
           <header class="card-header">
@@ -286,6 +303,64 @@ export function mountOverviewPage(root: HTMLElement): void {
     refreshPowerChart(root);
     refreshHardwareList(root);
   });
+  onVlc((s) => {
+    refreshVlcSummary(root, s);
+    refreshHardwareList(root);
+  });
+}
+
+function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
+  const pill = root.querySelector<HTMLElement>("#vlc-summary-pill")!;
+  const reachable = !!s && !vlcUnreachable();
+  const v = reachable ? vlcSummary(s) : null;
+  const boards = v ? v.receiversLive + Number(v.ceilingLive) : 0;
+  pill.className = `pill ${!v ? "pill-warn" : boards === 5 ? "pill-ok" : boards ? "pill-warn" : "pill-neutral"}`;
+  pill.textContent = !v ? "Pi not answering" : boards ? `${boards}/5 boards live` : "No boards reporting";
+
+  const kpis: Kpi[] = [
+    {
+      key: "vlc-rx", label: "Wall receivers live",
+      value: v ? `${v.receiversLive}/${v.receiversExpected}` : NO_VALUE,
+      status: !v || v.receiversLive === v.receiversExpected ? "normal" : v.receiversLive ? "warning" : "critical",
+      sub: "BPW34 photodiodes · 4,000 samples/s",
+    },
+    {
+      key: "vlc-leds", label: "Sensing LEDs",
+      value: v?.ledHz != null ? String(v.ledHz) : v?.ledsMixed ? "Mixed" : NO_VALUE,
+      unit: v?.ledHz != null ? "Hz" : undefined,
+      status: v && !v.ceilingLive ? "warning" : "normal",
+      sub: v?.ceilingLive ? "Six ceiling transmitters" : "Ceiling ESP not reporting",
+    },
+    {
+      key: "vlc-temp", label: "Room temperature",
+      value: v?.temperatureC != null ? v.temperatureC.toFixed(1) : NO_VALUE,
+      unit: v?.temperatureC != null ? "°C" : undefined,
+      status: v?.temperatureC != null ? temperatureStatus(v.temperatureC) : "normal",
+      sub: v?.temperatureC != null ? `AM2301 · ${v.humidityPercent?.toFixed(0) ?? NO_VALUE}% RH` : "AM2301 on the ceiling ESP",
+    },
+    {
+      key: "vlc-position", label: "Light-sensing position",
+      value: v?.position ?? NO_VALUE, status: "normal",
+      sub: v?.position ? "Live prediction" : "Live prediction is off",
+    },
+  ];
+  root.querySelector<HTMLElement>("#vlc-summary-kpis")!.innerHTML = kpis.map((k) => `
+    <article class="kpi-card kpi-${k.status}">
+      <header class="kpi-header">
+        <div class="kpi-label">${k.label}</div>
+        <span class="status-dot status-${k.status}" title="${k.status}"></span>
+      </header>
+      <div class="kpi-value">
+        <span class="kpi-num">${escapeText(k.value)}</span>
+        ${k.unit ? `<span class="kpi-unit">${k.unit}</span>` : ""}
+      </div>
+      <div class="kpi-sub">${escapeText(k.sub)}</div>
+    </article>
+  `).join("");
+}
+
+function escapeText(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
 function refreshKpis(root: HTMLElement): void {
@@ -519,6 +594,17 @@ function refreshHardwareList(root: HTMLElement): void {
       !s?.available ? s?.error ?? "Not available"
         : plugs.length ? `${online} of ${plugs.length} online via MQTT` : "Broker connected · no plugs yet"],
   ];
+  const vlc = latestVlc();
+  if (vlc) {
+    const live = vlc.receivers.filter((r) => r.status === "live").length;
+    const ceiling = vlc.ceilings[0];
+    rows.push(
+      ["VLC wall receivers", live > 0, `${live} of 4 live via MQTT`],
+      ["VLC ceiling ESP", ceiling?.status === "live",
+        ceiling?.status === "live" ? `Live · ${ceiling.address ?? "Wi-Fi"}` : ceiling ? "Not reporting" : "Not seen"],
+      ["VLC room camera", vlc.camera.online, vlc.camera.online ? "Online via MQTT" : "Offline"],
+    );
+  }
   // Error strings come from the server, so build nodes rather than HTML.
   const list = root.querySelector<HTMLElement>("#hw-list")!;
   list.replaceChildren(...rows.flatMap(([name, ok, detail]) => {

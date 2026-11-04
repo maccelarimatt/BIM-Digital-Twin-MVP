@@ -5,15 +5,19 @@
  * it without leaving the model: switch its plug(s) on and off, change
  * which plug feeds it, and toggle it between one whole-station plug (the
  * default) and four instrument plugs (multimeter, oscilloscope, DC power
- * supply, function generator).
+ * supply, function generator). It shows the DSL Lab's devices (two
+ * monitors, the VLC room lights, an oscilloscope) the same way, each on a
+ * single plug.
  *
- * A station is picked by clicking its label in the 3D view or from the
- * dropdown here; the two stay in sync through the callbacks in
+ * A station or device is picked by clicking its label in the 3D view or
+ * from the dropdown here; the two stay in sync through the callbacks in
  * twin.ts. Plug names come from devices, so they are always escaped.
  */
 
 import {
+  DSL_DEVICES,
   WORKSTATIONS,
+  dslStates,
   formatWatts,
   stationStates,
   targetLabel,
@@ -30,12 +34,13 @@ import {
 } from "./plugsClient";
 
 export interface StationPanel {
-  /** Show a station (or nothing, for null). Does not call onPick. */
-  show(stationId: string | null): void;
+  /** Show a station or DSL Lab device (or nothing, for null). Does not
+   * call onPick. */
+  show(id: string | null): void;
 }
 
-/** Mounts into `host` and calls `onPick` when the user picks a station
- * from the panel's own dropdown or closes it (null). */
+/** Mounts into `host` and calls `onPick` when the user picks a station or
+ * device from the panel's own dropdown or closes it (null). */
 export function mountStationPanel(
   host: HTMLElement,
   onPick: (stationId: string | null) => void,
@@ -46,9 +51,12 @@ export function mountStationPanel(
   host.innerHTML = `
     <label class="station-panel-pick">
       <span class="station-legend-title">Station</span>
-      <select class="search-input" data-role="pick" aria-label="Choose a workstation">
+      <select class="search-input" data-role="pick" aria-label="Choose a workstation or DSL Lab device">
         <option value="">Choose a station…</option>
         ${WORKSTATIONS.map((ws) => `<option value="${ws.id}">${ws.label} · position ${ws.row}</option>`).join("")}
+        <optgroup label="DSL Lab">
+          ${DSL_DEVICES.map((d) => `<option value="${d.id}">${d.label}</option>`).join("")}
+        </optgroup>
       </select>
     </label>
     <div class="station-panel-body" aria-live="polite"></div>
@@ -61,7 +69,9 @@ export function mountStationPanel(
     const active = document.activeElement;
     if (!force && active instanceof HTMLSelectElement && body.contains(active)) return;
     pick.value = selected ?? "";
-    body.innerHTML = selected ? stationHtml(latestPlugs(), selected) : emptyHtml();
+    body.innerHTML = !selected ? emptyHtml()
+      : DSL_DEVICES.some((d) => d.id === selected) ? deviceHtml(latestPlugs(), selected)
+        : stationHtml(latestPlugs(), selected);
   };
 
   pick.addEventListener("change", () => {
@@ -153,15 +163,38 @@ function esc(s: unknown): string {
 function emptyHtml(): string {
   return `
     <p class="info-note">
-      Open a table in the model and click one of its stations, or choose a
-      station above, to see its live plug readings and switch it on or off.
+      Open a table (or the DSL Lab) in the model and click one of its
+      stations or devices, or choose one above, to see its live plug
+      readings, switch it on or off, or pick its plug.
     </p>`;
+}
+
+function unreachableHtml(s: PlugStatus | null): string {
+  return s?.available && !plugsStale() ? ""
+    : `<div class="notice notice-info">Smart plugs are not reachable, so readings and switches are unavailable. Start the site with <code>./run.sh</code>.</div>`;
+}
+
+/** A DSL Lab device: always one plug, so no split toggle. */
+function deviceHtml(s: PlugStatus | null, deviceId: string): string {
+  const d = dslStates(s).find((x) => x.device.id === deviceId);
+  if (!d) return emptyHtml();
+  return `
+    <div class="station-panel-head status-${d.status}">
+      <span class="station-legend-swatch status-${d.status}" aria-hidden="true"></span>
+      <div class="station-panel-title">
+        <strong>${esc(d.device.label)}</strong>
+        <span>DSL Lab · ${esc(d.detail)}</span>
+      </div>
+      <span class="station-panel-power">${formatWatts(d.powerW)}</span>
+      <button class="link-btn" data-action="close" title="Close this device">Close</button>
+    </div>
+    ${unreachableHtml(s)}
+    <div class="plug-cards">${plugCard(s, d, d.device.label, null)}</div>`;
 }
 
 function stationHtml(s: PlugStatus | null, stationId: string): string {
   const st = stationStates(s).find((x) => x.station.id === stationId);
   if (!st) return emptyHtml();
-  const plugsUp = !!s?.available && !plugsStale();
   const fed = st.split ? st.components.filter((c) => c.plug?.online) : st.plug?.online ? [st] : [];
 
   const header = `
@@ -174,7 +207,7 @@ function stationHtml(s: PlugStatus | null, stationId: string): string {
       <span class="station-panel-power">${formatWatts(st.powerW)}</span>
       <button class="link-btn" data-action="close" title="Close this station">Close</button>
     </div>
-    ${plugsUp ? "" : `<div class="notice notice-info">Smart plugs are not reachable, so readings and switches are unavailable. Start the site with <code>./run.sh --no-docker</code>.</div>`}
+    ${unreachableHtml(s)}
     <label class="station-panel-toggle">
       <span>
         <strong>Split into components</strong>

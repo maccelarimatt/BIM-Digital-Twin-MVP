@@ -3,18 +3,19 @@
  * the logo, over an indigo navigation bar with the page tabs.
  */
 
-import { currentRoute, navigate, onRouteChange, siteRoutes, type Route } from "./router";
-import { SITES, switchSite, type Site } from "./site";
+import { navigate, NAV_ROUTES, onRouteChange, type Route } from "./router";
 import { readTheme, toggleTheme } from "./theme";
 
-const TAB_LABELS: Record<Route, string> = {
+const TAB_LABELS: Partial<Record<Route, string>> = {
   overview: "Overview",
+  twin: "Digital Twin",
+  sensing: "VLC Room",
   assets: "Assets",
   plugs: "Smart Plugs",
-  twin: "Digital Twin",
-  sensing: "Sensing",
-  room: "Digital Twin",
 };
+
+/** The tab highlighted for a route that has none of its own. */
+const TAB_OF: Partial<Record<Route, Route>> = { room: "sensing" };
 
 // Small inline SVGs -- lighter than pulling in an icon library, and
 // they inherit `currentColor` so they follow the theme automatically.
@@ -28,7 +29,7 @@ const MOON_ICON = `
     <path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z" />
   </svg>`;
 
-export function mountNav(container: HTMLElement, site: Site): void {
+export function mountNav(container: HTMLElement): void {
   container.innerHTML = `
     <div class="nav-brand">
       <img class="brand-logo" src="/bidvest-logo.png"
@@ -36,17 +37,15 @@ export function mountNav(container: HTMLElement, site: Site): void {
       <div class="brand-divider" aria-hidden="true"></div>
       <div class="brand-context">
         <div class="brand-sub">Digital Twin</div>
-        <div class="brand-title">${SITES[site].title}</div>
+        <div class="brand-title">Electronics Lab</div>
       </div>
     </div>
     <nav class="nav-tabs" role="tablist">
-      ${siteRoutes().map((r) => `
+      ${NAV_ROUTES.map((r) => `
         <button class="nav-tab" role="tab" data-route="${r}">${TAB_LABELS[r]}</button>
       `).join("")}
     </nav>
     <div class="nav-right">
-      <button class="btn switch-site" type="button" id="switch-site"
-              title="Choose a different digital twin">Switch twin</button>
       <button class="icon-btn theme-toggle" id="theme-toggle" title="Toggle light or dark theme" aria-label="Toggle theme">
         <span class="theme-icon" aria-hidden="true">${themeIcon()}</span>
       </button>
@@ -57,23 +56,17 @@ export function mountNav(container: HTMLElement, site: Site): void {
     btn.addEventListener("click", () => navigate(btn.dataset.route as Route));
   });
   onRouteChange((route) => {
+    const tab = TAB_OF[route] ?? route;
     container.querySelectorAll<HTMLButtonElement>(".nav-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.route === route);
+      btn.classList.toggle("active", btn.dataset.route === tab);
     });
   });
-
-  container.querySelector<HTMLButtonElement>("#switch-site")!
-    .addEventListener("click", () => switchSite());
 
   const themeBtn = container.querySelector<HTMLButtonElement>("#theme-toggle")!;
   themeBtn.addEventListener("click", () => {
     toggleTheme();
     themeBtn.querySelector(".theme-icon")!.innerHTML = themeIcon();
   });
-
-  // Initial highlight for the current route.
-  const route = currentRoute();
-  container.querySelector<HTMLButtonElement>(`[data-route="${route}"]`)?.classList.add("active");
 }
 
 function themeIcon(): string {

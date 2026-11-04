@@ -4,20 +4,19 @@
  * Responsibilities:
  *   1. Apply the persisted theme before first paint so the viewer
  *      WebGL clear-colour matches the CSS shell.
- *   2. Pick the twin (site.ts): the remembered one, or ask on a startup
- *      screen. Only that twin's pages are mounted.
- *   3. Mount the persistent top nav.
- *   4. Wire the hash router. Each page is lazily mounted the first
+ *   2. Mount the persistent top nav.
+ *   3. Wire the hash router. Each page is lazily mounted the first
  *      time it is visited; on subsequent visits its DOM is simply
  *      shown again (keeps the WebGL scene alive between tab switches).
  *
- * Electronics lab: temperature, pressure, humidity and the camera come live
- * from the host (see telemetry.ts); workstation power comes from the smart
- * plug allocated to each station (see plugsClient.ts). The lab assistant
- * chat (assistant.ts) floats over its pages.
- *
- * VLC room: wall photodiodes, ceiling LEDs and the light-sensing position
- * model all come from /api/vlc (see vlcClient.ts).
+ * One dashboard covers the whole lab, the VLC room included. Temperature,
+ * pressure, humidity and the camera come live from the host (see
+ * telemetry.ts); workstation power comes from the smart plug allocated to
+ * each station (see plugsClient.ts); the VLC room's wall photodiodes,
+ * ceiling LEDs, camera and light-sensing position model come from /api/vlc
+ * (see vlcClient.ts). All of the room's hardware reaches the Pi over the
+ * same Wi-Fi and MQTT broker as the plugs. The lab assistant chat
+ * (assistant.ts) floats over every page.
  */
 
 // Bidvest's typeface, bundled rather than loaded from Google Fonts: phones on
@@ -33,8 +32,7 @@ import { mountPlugsPage } from "./pages/plugs";
 import { mountRoomPage } from "./pages/room";
 import { mountSensingPage } from "./pages/sensing";
 import { mountTwinPage } from "./pages/twin";
-import { onRouteChange, setSiteRoutes, siteRoutes, type Route } from "./router";
-import { chooseSite, savedSite, type Site } from "./site";
+import { onRouteChange, ROUTES, type Route } from "./router";
 import { initTheme } from "./theme";
 
 initTheme();
@@ -51,26 +49,20 @@ const MOUNT: Record<Route, (root: HTMLElement) => void | Promise<void>> = {
   room: mountRoomPage,
 };
 
-void (async () => {
-  const site = savedSite() ?? await chooseSite(app);
-  start(app, site);
-})();
+start(app);
 
-function start(app: HTMLElement, site: Site): void {
-  setSiteRoutes(site);
-  document.documentElement.dataset.site = site;
-
+function start(app: HTMLElement): void {
   const navEl = document.createElement("header");
   navEl.id = "nav";
   app.appendChild(navEl);
-  mountNav(navEl, site);
+  mountNav(navEl);
 
   const pages = document.createElement("main");
   pages.id = "pages";
   app.appendChild(pages);
 
   const pageRoots = new Map<Route, HTMLElement>();
-  for (const route of siteRoutes()) {
+  for (const route of ROUTES) {
     const el = document.createElement("section");
     el.className = "page";
     el.id = `page-${route}`;
@@ -79,13 +71,11 @@ function start(app: HTMLElement, site: Site): void {
     pageRoots.set(route, el);
   }
 
-  if (site === "lab") {
-    const assistantEl = document.createElement("aside");
-    app.appendChild(assistantEl);
-    mountAssistant(assistantEl);
-    // Repaint chart colours when the theme flips.
-    window.addEventListener("twin:theme", () => repaintOverviewCharts());
-  }
+  const assistantEl = document.createElement("aside");
+  app.appendChild(assistantEl);
+  mountAssistant(assistantEl);
+  // Repaint chart colours when the theme flips.
+  window.addEventListener("twin:theme", () => repaintOverviewCharts());
 
   const mountedRoutes: Set<Route> = new Set();
 

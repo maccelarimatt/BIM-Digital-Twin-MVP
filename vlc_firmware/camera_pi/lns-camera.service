@@ -1,0 +1,15 @@
+[Unit]
+Description=LightNet-Sense ceiling camera agent (MQTT stills for the digital twin)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/lns_camera.py --broker 10.42.0.1
+Restart=always
+RestartSec=5
+SupplementaryGroups=video
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

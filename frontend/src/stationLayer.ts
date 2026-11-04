@@ -526,7 +526,7 @@ function updateTableOverlay(overlay: TableOverlay, states: Map<string, StationSt
   }
 }
 
-const SUMMARY_WORDS: Record<WorkstationStatus, string> = {
+export const SUMMARY_WORDS: Record<WorkstationStatus, string> = {
   none: "no plug",
   offline: "offline",
   on: "in use",
@@ -534,7 +534,7 @@ const SUMMARY_WORDS: Record<WorkstationStatus, string> = {
   off: "off",
 };
 
-function setStatusClass(element: HTMLElement, status: WorkstationStatus): void {
+export function setStatusClass(element: HTMLElement, status: WorkstationStatus): void {
   for (const s of STATUSES) element.classList.toggle(`status-${s}`, s === status);
 }
 

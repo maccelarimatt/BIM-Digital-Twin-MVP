@@ -152,7 +152,7 @@ export function mountAssistant(host: HTMLElement): void {
       else setState("online");
     } catch {
       modelText.textContent = "";
-      setState("offline", "This server has no assistant. Start the site with ./run.sh --no-docker.");
+      setState("offline", "This server has no assistant. Start the site with ./run.sh.");
     }
   }
 

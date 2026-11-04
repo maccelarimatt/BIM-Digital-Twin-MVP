@@ -32,15 +32,15 @@ function measured(fromEast: number, height: number, fromNorth: number): Vec3 {
 
 const LED_HEIGHT = ROOM.height - 0.21;
 
-/** The six sensing LEDs on the ceiling ESP, by GPIO. Separate from the
- * room's two light fittings. */
+/** The six sensing LEDs on the ceiling ESP, by GPIO (pysim/vlc.py and
+ * vlc_firmware/README.md). Separate from the room's two light fittings. */
 export const LEDS: Record<number, { label: string; position: Vec3 }> = {
   13: { label: "Outer north-east", position: measured(0.40, LED_HEIGHT, 0.54) },
   10: { label: "Outer south-east", position: measured(0.40, LED_HEIGHT, 4.10) },
   11: { label: "Outer north-west", position: measured(2.62, LED_HEIGHT, 1.04) },
   9:  { label: "Outer south-west", position: measured(2.67, LED_HEIGHT, 3.80) },
-  3:  { label: "Inner south-east", position: measured(0.84, LED_HEIGHT, 2.81) },
-  46: { label: "Inner north-west", position: measured(1.83, LED_HEIGHT, 1.93) },
+  14: { label: "Inner south-east", position: measured(0.84, LED_HEIGHT, 2.81) },
+  12: { label: "Inner north-west", position: measured(1.83, LED_HEIGHT, 1.93) },
 };
 
 /** The seven fitted photodiodes, keyed "mac:side". The south and west

@@ -5,7 +5,7 @@
  *
  * Each frame is requested only after the previous one settles, and nothing
  * is requested while the frame is off screen or the tab is hidden, so the
- * camera adds no load on the LNS-2.4G hotspot unless someone is watching.
+ * camera adds no load on the Wi-Fi unless someone is watching.
  */
 
 const REFRESH_MS = 1000;

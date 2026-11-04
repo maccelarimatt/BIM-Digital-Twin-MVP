@@ -1,5 +1,6 @@
 /**
- * VLC room -- Sensing page.
+ * VLC Room page (the LightNet-Sense installation in the lab's north-east
+ * pocket).
  *
  * Live state of the LightNet-Sense installation: each wall receiver's two
  * photodiodes (voltage, waveform, dominant frequency, data coverage), the
@@ -51,7 +52,10 @@ export function mountSensingPage(root: HTMLElement): void {
             <span class="page-title-bold">Sensing</span>
           </h2>
         </div>
-        <span class="pill pill-neutral" id="vlc-net">Connecting…</span>
+        <div class="page-actions">
+          <a class="btn" href="#/room">Room in 3D</a>
+          <span class="pill pill-neutral" id="vlc-net">Connecting…</span>
+        </div>
       </div>
 
       <div class="notice" id="vlc-notice" hidden></div>
@@ -61,7 +65,7 @@ export function mountSensingPage(root: HTMLElement): void {
         <header class="card-header">
           <div>
             <h3>Wall receivers</h3>
-            <div class="card-sub">Two BPW34 photodiodes per board · 4,000 samples/s · relayed over the ESP mesh</div>
+            <div class="card-sub">Two BPW34 photodiodes per board · 4,000 samples/s · straight to the Pi over Wi-Fi</div>
           </div>
           <div class="segmented" id="vlc-window" role="group" aria-label="Waveform window">
             ${WINDOWS.map((w) => `<button class="segmented-btn${w === savedWindow ? " on" : ""}"
@@ -89,7 +93,7 @@ export function mountSensingPage(root: HTMLElement): void {
           <header class="card-header">
             <div>
               <h3>Room camera</h3>
-              <div class="card-sub">Ceiling camera · about 1 frame/s · tracks people for comparison with light sensing</div>
+              <div class="card-sub">Ceiling camera · about 1 frame/s while this page is open · tracks people for comparison with light sensing</div>
             </div>
             <span class="pill pill-neutral" id="vlc-camera-pill">Connecting</span>
           </header>
@@ -112,7 +116,7 @@ export function mountSensingPage(root: HTMLElement): void {
         <header class="card-header">
           <div>
             <h3>Ceiling LEDs</h3>
-            <div class="card-sub" id="vlc-ceiling-sub">Ceiling ESP · eight LED outputs, 1–1000 Hz</div>
+            <div class="card-sub" id="vlc-ceiling-sub">Ceiling ESP · six LED outputs, 1–1000 Hz</div>
           </div>
           <span class="pill pill-neutral" id="vlc-ceiling-pill">No data</span>
         </header>
@@ -192,19 +196,19 @@ function render(root: HTMLElement, s: VlcStatus | null): void {
     net.textContent = "Listener offline";
   } else {
     net.className = `pill ${live ? "pill-ok" : "pill-warn"}`;
-    net.textContent = live ? "Mesh connected" : "Waiting for ESPs";
+    net.textContent = live ? "Boards connected" : "Waiting for ESPs";
   }
 
   notice.hidden = !unreachable && !!s?.available && (s.receivers.length > 0 || s.ceilings.length > 0);
   if (unreachable) {
     notice.innerHTML = "<strong>The Pi is not answering.</strong> Readings resume when it does.";
   } else if (!s.available) {
-    notice.innerHTML = `<strong>The VLC listener is not running.</strong> ${esc(s.message)}`;
+    notice.innerHTML = `<strong>The VLC room is not connected.</strong> ${esc(s.message)}`;
   } else {
-    notice.innerHTML = `<strong>No ESPs are reporting.</strong> The ceiling ESP joins the
-      <code>LNS-2.4G</code> Wi-Fi hosted by this Pi at 10.42.0.1, and the wall
-      receivers join through it. Check that the hotspot is up and the ceiling ESP is powered.
-      ${s.watchdog?.enabled ? "If the ceiling ESP is connected but silent, the server makes it rejoin after 20 s." : ""}`;
+    notice.innerHTML = `<strong>No ESPs are reporting.</strong> Every board joins the twin's own
+      Wi-Fi and reports to the MQTT broker at ${esc(s.broker)}. ${s.connected
+        ? "Check that the boards are powered; each one restarts itself if it cannot reach the broker for two minutes."
+        : esc(s.message)}`;
   }
 
   if (!s) return;
@@ -239,8 +243,7 @@ function renderKpis(root: HTMLElement, s: VlcStatus): void {
       sub: `${usable} of ${fitted} fitted photodiodes at full rate; slower ones make captures take longer` },
     { label: "Ceiling ESP", value: ceiling ? (ceilingLive ? "Live" : "Stale") : "—",
       status: ceilingLive ? "normal" : "warning",
-      sub: (ceiling ? `Mesh level ${ceiling.mesh_level} · ${ceiling.address.split(":")[0]}` : "Not reporting")
-        + (s.watchdog?.rejoins ? ` · rejoined automatically ${s.watchdog.rejoins}×` : "") },
+      sub: ceiling ? boardLink(ceiling) : "Not reporting" },
     { label: "Sensing LEDs", value: !ceilingLive ? "—" : freqs.length === 1 ? String(freqs[0]) : "Mixed",
       unit: ceilingLive && freqs.length === 1 ? "Hz" : undefined, status: "normal",
       sub: ceilingLive ? `${inUse.length} transmitters in use` : "No live readback" },
@@ -325,7 +328,8 @@ function renderReceivers(root: HTMLElement, receivers: VlcReceiver[]): void {
     status.className = `pill ${liveRx ? "pill-ok" : "pill-warn"}`;
     status.textContent = liveRx ? "Live" : "Stale";
     panel.querySelector<HTMLElement>("[data-field='meta']")!.textContent =
-      `Mesh level ${rx.mesh_level} · ${rx.mac} · updated ${rx.data_age_seconds.toFixed(1)} s ago`;
+      `${boardLink(rx)} · ${rx.mac} · updated ${rx.data_age_seconds.toFixed(1)} s ago`
+      + (rx.gaps ? ` · ${rx.gaps} gap${rx.gaps === 1 ? "" : "s"} since boot` : "");
 
     for (const pd of rx.photodiodes) {
       const ch = panel.querySelector<HTMLElement>(`.vlc-ch[data-side="${pd.side}"]`);
@@ -359,6 +363,13 @@ function renderReceivers(root: HTMLElement, receivers: VlcReceiver[]): void {
       }
     }
   }
+}
+
+/** A board's Wi-Fi link: address and signal strength, from its MQTT info. */
+function boardLink(board: { online: boolean | null; address: string | null; rssi_dbm: number | null }): string {
+  if (board.online === false) return "Offline";
+  const parts = [board.address ?? "Wi-Fi", board.rssi_dbm !== null ? `${board.rssi_dbm} dBm` : null];
+  return parts.filter(Boolean).join(" · ");
 }
 
 function fmt(v: number | null): string {
@@ -479,7 +490,7 @@ function renderCeiling(root: HTMLElement, ceiling: VlcCeiling | null, position: 
   pill.textContent = !ceiling ? "No data" : live ? "Live" : "Stale";
   sub.textContent = locked
     ? "Locked while the position model is using the LEDs"
-    : ceiling ? `Ceiling ESP ${ceiling.mac} · eight LED outputs, 1–1000 Hz` : "Ceiling ESP · eight LED outputs, 1–1000 Hz";
+    : ceiling ? `Ceiling ESP ${ceiling.mac} · six LED outputs, 1–1000 Hz` : "Ceiling ESP · six LED outputs, 1–1000 Hz";
   if (!ceiling) return;
 
   // Rows are built once; afterwards only readings change, so a half-typed

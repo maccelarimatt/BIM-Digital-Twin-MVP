@@ -1,0 +1,17 @@
+menu "LightNet-Sense link"
+    config LNS_WIFI_SSID
+        string "Twin Wi-Fi name"
+        default "BidvestTwinLab"
+        help
+            The digital twin's hotspot (or its dedicated access point). The
+            ESP32-S3 is 2.4 GHz only.
+    config LNS_WIFI_PASSWORD
+        string "Twin Wi-Fi WPA2 password"
+        default "BidvestTwin"
+    config LNS_BROKER_HOST
+        string "MQTT broker address (the twin's Pi)"
+        default "10.42.0.1"
+    config LNS_BROKER_PORT
+        int "MQTT broker port"
+        default 1883
+endmenu
