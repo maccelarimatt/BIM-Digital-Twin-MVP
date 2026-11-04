@@ -1,4 +1,0 @@
-# Skeleton dependencies for the IoT normaliser.
-# Install with:  pip install -r requirements.txt
-
-paho-mqtt>=2.0,<3.0
