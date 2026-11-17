@@ -109,7 +109,7 @@ label in the Digital Twin, and options under "VLC Room" in every Station picker:
 
 | Component | Smart plug sits | Feeds |
 | --- | --- | --- |
-| Mains supply | in the wall socket outside the room's north wall, west of the extinguisher | the UPS |
+| Mains supply | in the wall socket outside the room's east wall, at its north end | the UPS |
 | UPS | on the UPS's output | the PC's and monitor's plugs |
 | PC | between the UPS and the PC | the PC |
 | Monitor | between the UPS and the monitor | the monitor |

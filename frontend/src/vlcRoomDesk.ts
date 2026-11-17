@@ -5,7 +5,7 @@
  * under its south (left, for whoever sits there) end, a UPS under its
  * north (right) end, and an office chair on its east side facing the
  * monitor. The mains socket that feeds the UPS is on the outside of the
- * room's north wall, west of the fire extinguisher, and power cables run
+ * room's east wall, at its north end, and power cables run
  * from it to the UPS and from the UPS to the PC and the monitor.
  *
  * Everything is built in the room frame of data/vlcRoom.ts (metres; east
@@ -33,8 +33,11 @@ const MONITOR = { x: -0.17, z: -0.3 };
 const PC = { x: -0.5, z: -0.78, width: 0.18, depth: 0.4, height: 0.38 };
 const UPS = { x: -0.4, z: 0.17, width: 0.15, depth: 0.38, height: 0.22 };
 const CHAIR = { x: -0.97, z: -0.05 };
-/** On the outside of the north wall (inner face z = 2.30, 0.16 m thick). */
-const MAINS_SOCKET = { x: 0.45, y: 0.3, z: 2.47 };
+/** On the outside of the east wall (inner face x = -1.965, 0.16 m thick),
+ * at its north end, facing east (-X). */
+const MAINS_SOCKET = { x: -2.14, y: 0.3, z: 1.9 };
+/** Where the mains cable comes through the foot of the east wall. */
+const EAST_WALL_INSIDE = -1.93;
 /** Over the north light fitting, where the lights' label stands. */
 const LIGHTS_LABEL = new THREE.Vector3(-0.76, 2.35, 1.47);
 
@@ -108,10 +111,10 @@ export function buildRoomDesk(): RoomDesk {
   const pcBack = PC.x + PC.depth / 2;
   const s = MAINS_SOCKET;
   const cables = {
-    // Out of the socket's smart plug, down, through the foot of the wall,
-    // along the floor west of the desk and into the back of the UPS.
-    mains: cable([[s.x, s.y - 0.05, s.z + 0.05], [s.x, 0.02, s.z + 0.05], [s.x, 0.02, 2.2],
-                  [s.x, 0.02, UPS.z + 0.04], [upsBack + 0.05, 0.02, UPS.z + 0.04], [upsBack, 0.08, UPS.z + 0.04]]),
+    // Out of the socket's smart plug, down, through the foot of the east
+    // wall, across the floor north of the desk and into the back of the UPS.
+    mains: cable([[s.x - 0.05, s.y - 0.05, s.z], [s.x - 0.05, 0.02, s.z], [EAST_WALL_INSIDE, 0.02, s.z],
+                  [upsBack + 0.05, 0.02, s.z], [upsBack + 0.05, 0.02, UPS.z + 0.04], [upsBack, 0.08, UPS.z + 0.04]]),
     pc: cable([[upsBack, 0.06, UPS.z - 0.04], [upsBack + 0.04, 0.02, UPS.z - 0.04],
                [upsBack + 0.04, 0.02, PC.z], [pcBack, 0.08, PC.z]]),
     monitor: cable([[upsBack, 0.1, UPS.z], [DESK.backX - 0.06, 0.02, 0.0],
@@ -121,7 +124,7 @@ export function buildRoomDesk(): RoomDesk {
   };
 
   const anchors: Record<VlcRoomDeviceId, THREE.Vector3> = {
-    vlc_mains: new THREE.Vector3(s.x, s.y + 0.25, s.z + 0.04),
+    vlc_mains: new THREE.Vector3(s.x - 0.04, s.y + 0.25, s.z),
     vlc_ups: new THREE.Vector3(UPS.x, UPS.height + 0.15, UPS.z),
     vlc_pc: new THREE.Vector3(PC.x, PC.height + 0.15, PC.z),
     vlc_monitor: new THREE.Vector3(MONITOR.x, DESK.height + 0.5, MONITOR.z),
@@ -299,15 +302,15 @@ function buildChair(group: THREE.Group, box: Box, add: Add): void {
   group.add(chair);
 }
 
-/** The wall socket outside the north wall with its smart plug. Returns the
+/** The wall socket outside the east wall with its smart plug. Returns the
  * plug's light (blue on, red switched off, dark not reporting). */
 function buildSocket(group: THREE.Group, box: Box, add: Add): THREE.MeshStandardMaterial {
   const s = MAINS_SOCKET;
-  box(group, 0.15, 0.09, 0.012, WHITE, s.x, s.y, s.z);
-  box(group, 0.06, 0.06, 0.05, WHITE, s.x, s.y, s.z + 0.031);
+  box(group, 0.012, 0.09, 0.15, WHITE, s.x, s.y, s.z);
+  box(group, 0.05, 0.06, 0.06, WHITE, s.x - 0.031, s.y, s.z);
   const led = new THREE.MeshStandardMaterial({ color: 0x30333a, emissive: 0x30333a });
-  add(group, new THREE.CylinderGeometry(0.005, 0.005, 0.004, 12), led, s.x, s.y + 0.018, s.z + 0.057)
-    .rotation.x = Math.PI / 2;
+  add(group, new THREE.CylinderGeometry(0.005, 0.005, 0.004, 12), led, s.x - 0.057, s.y + 0.018, s.z)
+    .rotation.z = Math.PI / 2;
   return led;
 }
 

@@ -295,7 +295,7 @@ def _power_lines(chain: dict) -> list[str]:
     """The VLC room's mains -> UPS -> PC and monitor chain (power_chain.py)."""
     if chain["mode"] == "unmonitored":
         return ["VLC room power chain (mains -> UPS -> PC and monitor): no plugs allocated yet."]
-    lines = ["VLC room power chain (mains socket outside the north wall -> UPS -> "
+    lines = ["VLC room power chain (mains socket outside the east wall -> UPS -> "
              "PC and monitor, each on its own smart plug):"]
     for node in power_chain.NODES:
         n = chain["nodes"][node["id"]]
@@ -367,7 +367,7 @@ Pages (tabs along the top):
   the north-east pocket, by the VLC room, opens its devices: two monitors
   and an oscilloscope, each on its own plug. The "VLC Room" label opens the
   room's electrical components: the mains supply (a socket outside the
-  room's north wall), the UPS it feeds, the PC and monitor the UPS feeds,
+  room's east wall), the UPS it feeds, the PC and monitor the UPS feeds,
   and the room lights (one component for both ceiling fittings). Click a
   device (or choose it under "DSL Lab" or "VLC Room" in the sidebar's
   "Station" dropdown) to open it in the same panel as a station: readings,

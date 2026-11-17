@@ -11,7 +11,7 @@
  *   - the position model's standing marks on the floor
  *   - the light-sensing prediction, when live prediction is running
  *   - the desk with its PC, UPS, monitor, keyboard, mouse and chair, the
- *     mains socket outside the north wall and the cables between them
+ *     mains socket outside the east wall and the cables between them
  *     (vlcRoomDesk.ts), coloured by the room's power chain
  *   - the room's two light fittings as one component on one plug, lit
  *     while it is switched on

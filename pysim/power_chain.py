@@ -4,7 +4,7 @@ The VLC room's power chain, worked out from its smart plugs.
 The room's desk equipment is fed in sequence, each link on a smart plug of
 its own (allocation targets in plugs.AREA_DEVICES):
 
-    mains socket (outside the room's north wall)
+    mains socket (outside the room's east wall)
       └─ UPS
            ├─ PC
            └─ monitor
