@@ -7,12 +7,15 @@ talks MQTT to the Pi; the protocol is in [PROTOCOL.md](PROTOCOL.md).
 
 | Folder | Flash onto | What it does |
 | --- | --- | --- |
-| `esp32_ceiling/` | the ceiling ESP32-S3 (MAC `28:84:85:50:55:7c`) | six LED transmitters, 1–1000 Hz each, and the AM2301 |
 | `esp32_wall_rx/` | all four wall ESP32-S3 receivers (same image) | two photodiodes each, 4,000 samples/s, streamed to the Pi |
-| `components/lns_link/` | (shared by both ESP projects) | Wi-Fi, MQTT, online/offline status, info record, self-restart |
+| `components/lns_link/` | (used by the receiver project) | Wi-Fi, MQTT, online/offline status, info record, self-restart |
 | `camera_pi/` | the ceiling camera Pi | sends camera stills over MQTT while the twin asks; setup in the [main README](../README.md#vlc-room-lightnet-sense) |
 
-The ESP projects are standard ESP-IDF 5.4 projects. They have not been
+The ceiling ESP (six LED transmitters and an AM2301) has been taken out of
+the room and its firmware removed; the wall receivers connect to the Pi
+directly and never needed it.
+
+The ESP project is a standard ESP-IDF 5.4 project. They have not been
 compiled yet, so expect to fix small build errors the first time.
 
 ## Wiring
@@ -28,29 +31,7 @@ J1 pin:  1 3V3   2 3V3   3 RST   4 G4    5 G5    6 G6    7 G7    8 G15
         17 G11  18 G12  19 G13  20 G14  21 5V   22 GND
 ```
 
-Everything the twin uses sits on J1, and the six LED outputs are six
-neighbouring pins (J1-15 to J1-20).
-
-### Ceiling ESP
-
-| Connection | GPIO | J1 pin | Change from the old wiring |
-| --- | ---: | ---: | --- |
-| LED driver, outer south-west | 9 | 15 | none |
-| LED driver, outer south-east | 10 | 16 | none |
-| LED driver, outer north-west | 11 | 17 | none |
-| LED driver, **inner north-west** | **12** | **18** | **move from GPIO 46 (J1-14)** |
-| LED driver, outer north-east | 13 | 19 | none |
-| LED driver, **inner south-east** | **14** | **20** | **move from GPIO 3 (J1-13)** |
-| AM2301 data | 8 | 12 | none; 4.7 kΩ pull-up from data to 3V3 |
-| AM2301 VCC | 3V3 | 1 | none |
-| AM2301 GND | GND | 22 | none |
-| LED driver ground | GND | 22 (or J3-1) | none; common ground with every driver |
-| Board power | 5V or USB | 21 | none |
-
-GPIO 3 and 46 are strapping pins: a driver circuit pulling them during reset
-can upset boot, so the two inner LEDs move to 12 and 14, which the old image
-drove but nothing used. Each output drives the existing transistor/MOSFET
-stage, not an LED directly.
+Everything the twin uses sits on J1.
 
 ### Wall receivers (all four the same)
 
@@ -81,7 +62,7 @@ installer), plug the board into the port marked **UART** and run, from the
 repository root:
 
 ```bash
-cd vlc_firmware/esp32_ceiling        # or vlc_firmware/esp32_wall_rx
+cd vlc_firmware/esp32_wall_rx
 idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor # COM5 etc. on Windows; Ctrl+] leaves the monitor
 ```
@@ -100,7 +81,7 @@ link**, then build and flash again.
 ## Checking a board
 
 Serial at 115200 baud (`python3 -m serial.tools.miniterm /dev/ttyUSB0 115200`)
-shows `LNS_CEILING_READY` or `LNS_RX_READY`, then the Wi-Fi join and
+shows `LNS_RX_READY`, then the Wi-Fi join and
 `broker connected`. On the Pi:
 
 ```bash

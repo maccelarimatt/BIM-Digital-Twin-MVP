@@ -123,7 +123,7 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
         <div class="muted" id="twin-vlc">Waiting for the Pi…</div>
         <div class="twin-vlc-links">
           <a class="btn" href="#/room">Room in 3D</a>
-          <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
+          <a class="btn" href="#/sensing">Sensing</a>
         </div>
       </section>
       <section class="info-block station-legend" aria-label="Workstation power status legend">
@@ -216,8 +216,7 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
     const v = vlcSummary(s);
     vlcLine.textContent = [
       `${v.receiversLive}/${v.receiversExpected} wall receivers`,
-      !v.ceilingLive ? "ceiling ESP not reporting" : v.ledHz !== null ? `LEDs at ${v.ledHz} Hz` : "LEDs at mixed frequencies",
-      v.temperatureC !== null ? `${v.temperatureC.toFixed(1)} °C` : null,
+      v.cameraOnline ? "camera online" : "camera offline",
       v.position ? `person at ${v.position}` : null,
     ].filter(Boolean).join(" · ");
   });

@@ -13,7 +13,7 @@
  * pressure, humidity and the camera come live from the host (see
  * telemetry.ts); workstation power comes from the smart plug allocated to
  * each station (see plugsClient.ts); the VLC room's wall photodiodes,
- * ceiling LEDs, camera and light-sensing position model come from /api/vlc
+ * camera and light-sensing position model come from /api/vlc
  * (see vlcClient.ts). All of the room's hardware reaches the Pi over the
  * same Wi-Fi and MQTT broker as the plugs. The lab assistant chat
  * (assistant.ts) floats over every page, and a banner under the navigation

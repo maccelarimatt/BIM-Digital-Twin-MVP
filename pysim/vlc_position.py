@@ -6,20 +6,24 @@ sensing/position_live.py, Nidal Boorany and Talhah Patelia), with capture,
 training and live prediction run inside this server instead of from the
 command line.
 
-Method (unchanged from the original):
+Method:
 
-  1. Every connected ceiling LED is set to one modulation frequency.
-  2. After the LEDs settle, each photodiode's mean and AC RMS form a
-     fingerprint; a person's body shadowing some LED-to-photodiode paths
-     changes it.
-  3. An empty-room reference fingerprint is subtracted from every capture.
-  4. A small NumPy network (one 16-unit tanh layer, softmax output) learns
+  1. Each photodiode's mean and AC RMS form a fingerprint of the light
+     reaching it; a person's body shadowing some light paths changes it.
+  2. An empty-room reference fingerprint is subtracted from every capture.
+  3. A small NumPy network (one 16-unit tanh layer, softmax output) learns
      which marked standing position produced each fingerprint.
 
-One change from the original: it took the statistics over a fixed four-second
+The original first switched all six ceiling sensing LEDs to one modulation
+frequency (80 Hz) through the ceiling ESP. That ESP has been removed, so
+captures now use the room's light as it is, and the lighting must be the
+same for the reference, the captures and live prediction. Sessions trained
+with the LEDs at a set frequency do not carry over.
+
+One other change: the original took the statistics over a fixed four-second
 window and rejected a capture unless 85% of that window's samples (13,600)
 had arrived. Over a busy Wi-Fi link fewer may arrive in that window,
-so here a capture keeps collecting after the settle until each photodiode has
+so here a capture keeps collecting until each photodiode has
 those same 13,600 samples, for up to 30 seconds. The statistics rest on the
 same number of samples; a lossy link just makes the capture slower.
 
@@ -58,16 +62,9 @@ MARKS = {
     "north-east": {"label": "North-east", "x": -1.0, "z": 1.3},
     "south-west": {"label": "South-west", "x": 1.0,  "z": -1.3},
 }
-# The original live model's validated setting. All LEDs share it.
-DEFAULT_FREQUENCY_HZ = 80
-EMITTER_GPIOS = tuple(sorted(vlc.LED_LOCATIONS))
-SETTLE_SECONDS = 2.0
 # The original gate: 85% of four seconds at 4,000 samples per second.
 MIN_SAMPLES = 13_600
 COLLECT_SECONDS = 30.0
-# Setting or restoring the LEDs keeps retrying through brief mesh outages.
-LIGHT_ATTEMPTS = 10
-LIGHT_RETRY_SECONDS = 2.0
 LIVE_MAX_AGE_SECONDS = 45
 SCOPE = ("One person at one of the marked positions in a fixed scene. "
          "No empty-room class or person count.")
@@ -162,7 +159,7 @@ def predict_probabilities(model: dict, x) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 class Busy(Exception):
-    """Another capture, training run or live session is using the lights."""
+    """Another capture, training run or live session is running."""
 
 
 class PositionManager:
@@ -195,8 +192,6 @@ class PositionManager:
                           "reason": "Waiting for a fresh complete fingerprint"}
         return {
             "marks": [{"id": key, **mark} for key, mark in MARKS.items()],
-            "default_frequency_hz": DEFAULT_FREQUENCY_HZ,
-            "emitter_gpios": list(EMITTER_GPIOS),
             "scope": SCOPE,
             "session": self._session_summary(session) if session else None,
             "job": dict(job) if job else None,
@@ -215,7 +210,8 @@ class PositionManager:
         return {
             "id": folder.name,
             "created": protocol["created"],
-            "frequency_hz": protocol["frequency_hz"],
+            # Set only on sessions from when the ceiling ESP drove the LEDs.
+            "frequency_hz": protocol.get("frequency_hz"),
             "channels": [{"key": key, "label": _channel_label(key)} for key in protocol.get("channels") or []],
             "reference": (folder / "reference.json").exists(),
             "counts": counts,
@@ -228,17 +224,14 @@ class PositionManager:
 
     # -- actions ------------------------------------------------------------
 
-    def new_session(self, frequency_hz: int) -> dict:
-        if type(frequency_hz) is not int or not 1 <= frequency_hz <= 1000:
-            raise ValueError("Frequency must be a whole number from 1 to 1000 Hz.")
+    def new_session(self) -> dict:
         with self._lock:
             if self._job:
                 raise Busy("Finish the current capture or stop live prediction first.")
             folder = self.sessions_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
             folder.mkdir(parents=True, exist_ok=False)
             _write_json(folder / "protocol.json", {
-                "created": _utc(), "frequency_hz": frequency_hz,
-                "emitter_gpios": list(EMITTER_GPIOS), "ceiling_mac": vlc.CEILING_MAC,
+                "created": _utc(), "light": "room light as it is (no LED modulation)",
                 "marks": MARKS, "channels": None,
                 "conditions": "One person; fixed scene and room lighting; reference with nobody inside.",
             })
@@ -264,7 +257,7 @@ class PositionManager:
                 raise ValueError("This session already has labelled captures; "
                                  "start a new session for a new reference.")
             self._job = {"kind": "capture", "label": label, "split": split,
-                         "message": "Setting the ceiling LEDs", "started": _utc()}
+                         "message": "Collecting samples", "started": _utc()}
         threading.Thread(target=self._run_capture, args=(folder, label, split),
                          daemon=True, name="vlc-capture").start()
         return self.status()
@@ -330,49 +323,11 @@ class PositionManager:
                 raise ValueError("Train a model first.")
             self._live_stop.clear()
             self._job = {"kind": "live", "label": None, "split": None,
-                         "message": "Setting the ceiling LEDs", "started": _utc()}
+                         "message": "Collecting samples", "started": _utc()}
             self._prediction = {"status": "acquiring", "label": None, "position": None,
                                 "scores": {}, "updated_at": None, "reason": "Collecting a fingerprint"}
         threading.Thread(target=self._run_live, args=(folder,), daemon=True, name="vlc-live").start()
         return self.status()
-
-    # -- lights -------------------------------------------------------------
-
-    def _current_lights(self) -> dict[int, int]:
-        ceiling = self.network.ceiling()
-        if ceiling is None or ceiling["status"] != "live":
-            raise vlc.ControlError("The ceiling ESP is not reporting.")
-        return {led["gpio"]: led["frequency_hz"] for led in ceiling["leds"] if led["gpio"] in EMITTER_GPIOS}
-
-    def _with_ceiling(self, action, what: str):
-        """Run `action`, retrying through brief Wi-Fi outages (about 20 s)."""
-        error: Exception | None = None
-        for _ in range(LIGHT_ATTEMPTS):
-            try:
-                return action()
-            except vlc.ControlError as exc:
-                error = exc
-                self._progress(f"{what}: waiting for the ceiling ESP ({exc})")
-                time.sleep(LIGHT_RETRY_SECONDS)
-        raise vlc.ControlError(f"{error} Gave up after {LIGHT_ATTEMPTS} attempts.")
-
-    def _read_lights(self) -> dict[int, int]:
-        return self._with_ceiling(self._current_lights, "Reading the LEDs")
-
-    def _set_lights(self, settings: dict[int, int], what: str = "Setting the LEDs") -> None:
-        """Apply `settings`, skipping outputs already there. Each retry starts
-        from the ESP's latest readback, so nothing is set twice."""
-        def apply() -> None:
-            current = self._current_lights()
-            if set(settings) == set(vlc.LED_GPIOS) and len(set(settings.values())) == 1:
-                if current != settings:
-                    # One command for every LED.
-                    self.network.set_frequency(vlc.CEILING_MAC, None, next(iter(settings.values())))
-                return
-            for gpio, hz in settings.items():
-                if current.get(gpio) != hz:
-                    self.network.set_frequency(vlc.CEILING_MAC, gpio, hz)
-        self._with_ceiling(apply, what)
 
     def _progress(self, message: str) -> None:
         with self._lock:
@@ -422,13 +377,8 @@ class PositionManager:
     def _run_capture(self, folder: Path, label: str, split: str) -> None:
         protocol = json.loads((folder / "protocol.json").read_text())
         log = folder / "captures.jsonl"
-        original: dict[int, int] | None = None
         result: dict
         try:
-            original = self._read_lights()
-            self._set_lights({gpio: protocol["frequency_hz"] for gpio in EMITTER_GPIOS})
-            self._progress("Letting the photodiodes settle")
-            time.sleep(SETTLE_SECONDS)
             channels, raw = self._fingerprint(protocol.get("channels"), log=log)
             if split == "reference":
                 protocol["channels"] = channels
@@ -453,14 +403,6 @@ class PositionManager:
         except Exception as exc:  # noqa: BLE001 -- reported to the operator
             logger.warning("VLC capture failed: %s", exc)
             result = {"ok": False, "message": str(exc)}
-        finally:
-            if original:
-                self._progress("Restoring the LEDs")
-                try:
-                    self._set_lights(original, "Restoring the LEDs")
-                except Exception as exc:  # noqa: BLE001
-                    result = {"ok": False, "message": f"{result['message']} Restoring the LEDs failed: {exc} "
-                              "Set them back in the Ceiling LEDs table."}
         with self._lock:
             self._job, self._last = None, {**result, "at": _utc()}
 
@@ -469,13 +411,9 @@ class PositionManager:
         reference = json.loads((folder / "reference.json").read_text())
         model = json.loads((folder / "model.json").read_text())
         stop = self._live_stop
-        original: dict[int, int] | None = None
         failure: str | None = None
         try:
-            original = self._read_lights()
-            self._set_lights({gpio: protocol["frequency_hz"] for gpio in EMITTER_GPIOS})
-            self._progress("Letting the photodiodes settle")
-            self._wait(SETTLE_SECONDS, stop)
+            self._progress("Predicting")
             while not stop.is_set():
                 try:
                     _, raw = self._fingerprint(protocol["channels"], stop=stop)
@@ -495,20 +433,12 @@ class PositionManager:
         except Exception as exc:  # noqa: BLE001
             logger.warning("VLC live prediction failed: %s", exc)
             failure = str(exc)
-        finally:
-            if original:
-                self._progress("Restoring the LEDs")
-                try:
-                    self._set_lights(original, "Restoring the LEDs")
-                except Exception as exc:  # noqa: BLE001
-                    failure = (f"{failure + ' ' if failure else ''}Restoring the LEDs failed: {exc} "
-                               "Set them back in the Ceiling LEDs table.")
         with self._lock:
             self._job = None
             self._prediction = {"status": "stopped", "label": None, "position": None, "scores": {},
                                 "updated_at": None, "reason": failure or "Live prediction stopped"}
             self._last = {"ok": failure is None, "at": _utc(),
-                          "message": failure or "Live prediction stopped; LEDs restored."}
+                          "message": failure or "Live prediction stopped."}
 
 
 manager = PositionManager(vlc.network)

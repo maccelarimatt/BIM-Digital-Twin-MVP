@@ -7,8 +7,9 @@ One dashboard shows:
 - the lab hall in 3D (`model/electronicslab.ifc`, authored in Blender +
   Bonsai), with its 90 workstations coloured live from their smart plugs;
 - the hall's BME280 temperature, pressure and humidity and the Pi camera;
-- the VLC room (LightNet-Sense) in the hall's north-east pocket: ceiling LED
-  transmitters, wall photodiodes, a ceiling camera and light-sensing position;
+- the VLC room (LightNet-Sense) in the hall's north-east pocket: wall
+  photodiodes, a ceiling camera, light-sensing position and the desk's power
+  chain;
 - a help assistant that answers from a live snapshot of all of it.
 
 ## Architecture
@@ -64,7 +65,7 @@ From the repository root, run:
 The site is one dashboard for the whole electronics lab, with the VLC room
 (below) as part of it: **Overview** (lab sensors, plugs and a VLC room
 summary), **Digital Twin** (the lab in 3D, with the VLC room in its
-north-east pocket), **VLC Room** (photodiodes, LEDs, camera and the position
+north-east pocket), **VLC Room** (photodiodes, camera and the position
 model, with the room in 3D one click away), **Assets** and **Smart Plugs**.
 All the hardware, the plugs and the VLC room's ESPs and camera, joins the same
 `BidvestTwinLab` Wi-Fi and reports to the same MQTT broker, so a plain
@@ -79,7 +80,7 @@ turnstile side, +Z in the IFC). Its two solid walls meet at the pocket's
 south-east corner, so the team's compass is turned 90 degrees from the
 lab's (their north faces the lab's east). The room is shown with its
 tarps, columns, ladder, extinguisher and desk equipment (below), with no
-ceiling, light fittings, sensing LEDs, ESPs or photodiodes. The lab's own walls stand in for the room's two
+ceiling, light fittings, ESPs or photodiodes. The lab's own walls stand in for the room's two
 solid walls. West of the room, along the same wall, are the work area's
 two tables in an L with an oscilloscope on the one nearer the room, and
 against the room's west tarp a desk with two monitors (positions and sizes
@@ -158,21 +159,22 @@ source `model/electronicslab.blend` does not have this change yet.
 ### VLC room (LightNet-Sense)
 
 Ported from the LightNet-Sense investigation (Nidal Boorany and Talhah
-Patelia). Six LEDs on a ceiling ESP32-S3 each blink at a set frequency, and
-four wall ESP32-S3 receivers sample seven BPW34 photodiodes 4,000 times a
-second. Every board, and the room's ceiling camera Pi, joins the twin's Wi-Fi
-like a smart plug and talks MQTT to the broker on this Pi: the receivers
-stream binary blocks of samples, the ceiling reports its LEDs and AM2301 and
-takes frequency commands, and the camera sends stills only while a VLC page is
-open. The protocol is in [vlc_firmware/PROTOCOL.md](vlc_firmware/PROTOCOL.md); the
+Patelia). Four wall ESP32-S3 receivers sample seven BPW34 photodiodes 4,000
+times a second. Every board, and the room's ceiling camera Pi, joins the
+twin's Wi-Fi like a smart plug and talks MQTT to the broker on this Pi: the
+receivers stream binary blocks of samples, and the camera sends stills only
+while a VLC page is open. The original's ceiling ESP32-S3, which blinked six
+sensing LEDs at set frequencies and carried an AM2301 temperature and
+humidity sensor, has been taken out of the room, and everything for it
+(firmware, LED controls, room temperature) has been removed; the wall
+receivers never depended on it. The protocol is in [vlc_firmware/PROTOCOL.md](vlc_firmware/PROTOCOL.md); the
 ESP firmware, wiring and flashing in [vlc_firmware/README.md](vlc_firmware/README.md).
 The server side (`pysim/vlc.py`) serves:
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET | `/api/vlc?window=0.1` | Receivers (voltages, waveform of the last `window` s, frequency, coverage), ceiling LEDs and AM2301, the camera and the position model's state; `&track=1` also runs camera people tracking |
-| POST | `/api/vlc/ceiling/frequency` | `{"mac", "gpio", "frequency_hz"}`; replies only once the ESP acknowledges |
-| POST | `/api/vlc/position/session` | `{"frequency_hz"}`: start a new training session |
+| GET | `/api/vlc?window=0.1` | Receivers (voltages, waveform of the last `window` s, frequency, coverage), the camera and the position model's state; `&track=1` also runs camera people tracking |
+| POST | `/api/vlc/position/session` | `{}`: start a new training session |
 | POST | `/api/vlc/position/capture` | `{"label", "split"}`: `empty`/`reference`, or a mark with `train`/`test` |
 | POST | `/api/vlc/position/undo`, `/train`, `/live` | Remove the last capture, train, `{"running": true/false}` |
 
@@ -220,10 +222,14 @@ python3-opencv`, included in `setup.sh`) and runs about twice a second while
 the VLC Room page or the room in 3D is open. The team's later RAPiD detector is not ported: it needs
 PyTorch and 235 MB of non-commercially licensed weights.
 
-The **VLC Room** page shows every photodiode live, sets the ceiling LED
-frequencies, and trains the position model; **Room in 3D** shows the room
-model with the LEDs, photodiodes, standing marks and the live prediction. Training (`pysim/vlc_position.py`) follows the original method:
-all six LEDs switch to one frequency (80 Hz by default), each photodiode's
+The **VLC Room** page shows every photodiode live and trains the position
+model; **Room in 3D** shows the room model with the photodiodes, standing
+marks, desk equipment and the live prediction. Training
+(`pysim/vlc_position.py`) follows the original method, except that the
+original first switched all six ceiling LEDs to one frequency (80 Hz): with
+the ceiling ESP gone, captures use the room's light as it is, so keep the
+lighting the same for the reference, the captures and live prediction, and
+start a new session for any model trained with the LEDs. Each photodiode's
 mean and AC RMS over four seconds form a fingerprint, an empty-room reference
 is subtracted, and a small NumPy network learns three marked standing
 positions (centre, north-east, south-west). It predicts only those marks, for
@@ -231,7 +237,7 @@ one person in a fixed scene: there is no empty-room class or person count.
 Each capture needs the original's minimum of 13,600 samples per photodiode
 (85% of four seconds); over a lossy link it keeps collecting for up to 30 s
 to get them, and the reference leaves out any photodiode that cannot.
-Setting and restoring the LEDs retries for about 20 s. Sessions are saved under `data/vlc/` (not committed; override with
+Sessions are saved under `data/vlc/` (not committed; override with
 `VLC_DATA_DIR`).
 
 The Pi's single Wi-Fi chip hosts the hotspot on the channel of its own

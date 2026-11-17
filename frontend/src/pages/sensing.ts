@@ -4,9 +4,11 @@
  *
  * Live state of the LightNet-Sense installation: each wall receiver's two
  * photodiodes (voltage, waveform, dominant frequency, data coverage), the
- * ceiling ESP's LED outputs and AM2301 sensor, and the light-sensing
- * position model. The model is trained here: an empty-room reference, then
- * captures with one person standing on each marked position, then Train.
+ * ceiling camera, and the light-sensing position model. The model is
+ * trained here: an empty-room reference, then captures with one person
+ * standing on each marked position, then Train. The ceiling ESP (sensing
+ * LEDs and AM2301) has been removed, so captures use the room's light as
+ * it is.
  *
  * Everything shown is live or explicitly absent; a board that stops
  * reporting goes stale rather than keeping its last reading.
@@ -23,7 +25,6 @@ import {
   setVlcWindow,
   vlcActions,
   vlcUnreachable,
-  type VlcCeiling,
   type VlcPeople,
   type VlcPhotodiode,
   type VlcPosition,
@@ -107,27 +108,10 @@ export function mountSensingPage(root: HTMLElement): void {
               <button class="btn" type="button" id="vlc-camera-ref">Capture camera reference</button>
               <span class="muted">With nobody in the room. The light-sensing reference also refreshes it.</span>
             </div>
-            <p class="vlc-led-error" id="vlc-camera-ref-error" role="alert" hidden></p>
+            <p class="vlc-action-error" id="vlc-camera-ref-error" role="alert" hidden></p>
           </div>
         </section>
       </div>
-
-      <section class="card vlc-card">
-        <header class="card-header">
-          <div>
-            <h3>Ceiling LEDs</h3>
-            <div class="card-sub" id="vlc-ceiling-sub">Ceiling ESP · six LED outputs, 1–1000 Hz</div>
-          </div>
-          <span class="pill pill-neutral" id="vlc-ceiling-pill">No data</span>
-        </header>
-        <div class="table-wrap">
-          <table class="asset-table vlc-leds">
-            <thead><tr><th>Transmitter</th><th>GPIO</th><th class="num">Now</th><th>Set frequency</th></tr></thead>
-            <tbody id="vlc-leds"><tr><td colspan="4" class="empty-cell">Waiting for the ceiling ESP…</td></tr></tbody>
-          </table>
-        </div>
-        <p class="vlc-led-error" id="vlc-led-error" role="alert" hidden></p>
-      </section>
     </div>`;
 
   setVlcWindow("sensing", savedWindow);
@@ -145,7 +129,6 @@ export function mountSensingPage(root: HTMLElement): void {
     try { localStorage.setItem(WINDOW_KEY, String(w)); } catch { /* not remembered */ }
   });
 
-  installLedControls(root);
   installPositionControls(root);
   installCameraReference(root);
   const cameraPill = root.querySelector<HTMLElement>("#vlc-camera-pill")!;
@@ -199,7 +182,7 @@ function render(root: HTMLElement, s: VlcStatus | null): void {
     net.textContent = live ? "Boards connected" : "Waiting for ESPs";
   }
 
-  notice.hidden = !unreachable && !!s?.available && (s.receivers.length > 0 || s.ceilings.length > 0);
+  notice.hidden = !unreachable && !!s?.available && s.receivers.length > 0;
   if (unreachable) {
     notice.innerHTML = "<strong>The Pi is not answering.</strong> Readings resume when it does.";
   } else if (!s.available) {
@@ -214,7 +197,6 @@ function render(root: HTMLElement, s: VlcStatus | null): void {
   if (!s) return;
   renderKpis(root, s);
   renderReceivers(root, s.receivers);
-  renderCeiling(root, s.ceilings[0] ?? null, s.position);
   renderPosition(root, s);
   renderPeople(root, s);
 }
@@ -225,14 +207,6 @@ function renderKpis(root: HTMLElement, s: VlcStatus): void {
   const live = s.receivers.filter((r) => r.status === "live");
   const usable = s.receivers.flatMap((r) => r.photodiodes.filter((pd) => channelUsable(r, pd))).length;
   const fitted = s.receivers.flatMap((r) => r.photodiodes.filter((pd) => pd.installed)).length;
-  const ceiling = s.ceilings[0];
-  const ceilingLive = ceiling?.status === "live";
-  const inUse = ceiling?.leds.filter((l) => l.in_use) ?? [];
-  const freqs = [...new Set(inUse.map((l) => l.frequency_hz))];
-  const sensor = ceiling?.sensor;
-  const sensorOk = ceilingLive && sensor?.status === "ok";
-  const sensorSub = !ceiling ? "No ceiling ESP" : !ceilingLive ? "Ceiling ESP stale"
-    : sensorOk ? "AM2301 on the ceiling ESP" : `AM2301 ${sensor?.status ?? "missing"}: not responding`;
   const pred = s.position.live.prediction;
   const predLive = pred?.status === "live";
   const mark = s.position.marks.find((m) => m.id === pred?.label);
@@ -241,16 +215,9 @@ function renderKpis(root: HTMLElement, s: VlcStatus): void {
     { label: "Wall receivers live", value: `${live.length}/${EXPECTED_RECEIVERS}`,
       status: live.length === EXPECTED_RECEIVERS ? "normal" : live.length ? "warning" : "critical",
       sub: `${usable} of ${fitted} fitted photodiodes at full rate; slower ones make captures take longer` },
-    { label: "Ceiling ESP", value: ceiling ? (ceilingLive ? "Live" : "Stale") : "—",
-      status: ceilingLive ? "normal" : "warning",
-      sub: ceiling ? boardLink(ceiling) : "Not reporting" },
-    { label: "Sensing LEDs", value: !ceilingLive ? "—" : freqs.length === 1 ? String(freqs[0]) : "Mixed",
-      unit: ceilingLive && freqs.length === 1 ? "Hz" : undefined, status: "normal",
-      sub: ceilingLive ? `${inUse.length} transmitters in use` : "No live readback" },
-    { label: "Ceiling temperature", value: sensorOk && sensor?.temperature_c != null ? sensor.temperature_c.toFixed(1) : "—",
-      unit: sensorOk ? "°C" : undefined, status: "normal", sub: sensorSub },
-    { label: "Ceiling humidity", value: sensorOk && sensor?.humidity_percent != null ? sensor.humidity_percent.toFixed(1) : "—",
-      unit: sensorOk ? "%" : undefined, status: "normal", sub: sensorSub },
+    { label: "Room camera", value: s.camera.online ? "Online" : "Offline",
+      status: s.camera.online ? "normal" : "warning",
+      sub: s.camera.online ? "Stills over MQTT while a VLC page is open" : "The camera Pi is not on the twin's Wi-Fi" },
     { label: "Light-sensing position", value: predLive && mark ? mark.label : "—",
       status: "normal",
       sub: predLive && pred.label ? `${Math.round((pred.scores[pred.label] ?? 0) * 100)}% score · ${ago(pred.updated_at)}`
@@ -474,83 +441,6 @@ function installCameraReference(root: HTMLElement): void {
   });
 }
 
-// --- ceiling LEDs ----------------------------------------------------
-
-let ceilingMac: string | null = null;
-
-function renderCeiling(root: HTMLElement, ceiling: VlcCeiling | null, position: VlcPosition): void {
-  const pill = root.querySelector<HTMLElement>("#vlc-ceiling-pill")!;
-  const sub = root.querySelector<HTMLElement>("#vlc-ceiling-sub")!;
-  const body = root.querySelector<HTMLElement>("#vlc-leds")!;
-  const locked = position.job !== null;
-  const live = ceiling?.status === "live";
-  ceilingMac = ceiling?.mac ?? null;
-
-  pill.className = `pill ${!ceiling ? "pill-neutral" : live ? "pill-ok" : "pill-warn"}`;
-  pill.textContent = !ceiling ? "No data" : live ? "Live" : "Stale";
-  sub.textContent = locked
-    ? "Locked while the position model is using the LEDs"
-    : ceiling ? `Ceiling ESP ${ceiling.mac} · six LED outputs, 1–1000 Hz` : "Ceiling ESP · six LED outputs, 1–1000 Hz";
-  if (!ceiling) return;
-
-  // Rows are built once; afterwards only readings change, so a half-typed
-  // frequency survives the next poll.
-  if (body.querySelector(".empty-cell") || body.children.length !== ceiling.leds.length) {
-    const sorted = [...ceiling.leds].sort((a, b) => Number(b.in_use === true) - Number(a.in_use === true));
-    body.innerHTML = sorted.map((led) => `
-      <tr data-gpio="${led.gpio}" class="${led.in_use === false ? "muted-row" : ""}">
-        <td>${esc(led.location ?? (led.in_use === false ? "Unused output" : "Unassigned"))}
-          ${led.reported_issue ? `<div class="muted" title="${esc(led.reported_issue)}">Reported issue</div>` : ""}</td>
-        <td><code>${led.gpio}</code></td>
-        <td class="power-cell" data-field="now"></td>
-        <td>
-          <form class="vlc-led-form" data-gpio="${led.gpio}">
-            <input class="search-input vlc-hz" type="number" min="1" max="1000" step="1" required
-                   aria-label="Frequency for GPIO ${led.gpio} in Hz">
-            <button class="btn" type="submit">Set</button>
-          </form>
-        </td>
-      </tr>`).join("");
-  }
-  for (const led of ceiling.leds) {
-    const row = body.querySelector<HTMLElement>(`tr[data-gpio="${led.gpio}"]`);
-    if (!row) continue;
-    row.querySelector<HTMLElement>("[data-field='now']")!.innerHTML =
-      live ? `${led.frequency_hz}<span class="unit">Hz</span>` : "—";
-    const input = row.querySelector<HTMLInputElement>("input")!;
-    if (document.activeElement !== input && !input.value) input.placeholder = String(led.frequency_hz);
-    row.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")
-      .forEach((el) => { if (!el.dataset.busy) el.disabled = locked || !live; });
-  }
-}
-
-function installLedControls(root: HTMLElement): void {
-  const error = root.querySelector<HTMLElement>("#vlc-led-error")!;
-  root.querySelector("#vlc-leds")!.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const form = e.target as HTMLFormElement;
-    const input = form.querySelector<HTMLInputElement>("input")!;
-    const button = form.querySelector<HTMLButtonElement>("button")!;
-    const hz = Number(input.value);
-    if (!ceilingMac || !Number.isInteger(hz)) return;
-    error.hidden = true;
-    button.dataset.busy = "1";
-    button.disabled = input.disabled = true;
-    button.textContent = "Setting…";
-    try {
-      await vlcActions.setFrequency(ceilingMac, Number(form.dataset.gpio), hz);
-      input.value = "";
-    } catch (err) {
-      error.textContent = `GPIO ${form.dataset.gpio}: ${(err as Error).message}`;
-      error.hidden = false;
-    } finally {
-      delete button.dataset.busy;
-      button.disabled = input.disabled = false;
-      button.textContent = "Set";
-    }
-  });
-}
-
 // --- position model --------------------------------------------------
 
 let positionKey = "";
@@ -562,7 +452,7 @@ function renderPosition(root: HTMLElement, s: VlcStatus): void {
   const box = root.querySelector<HTMLElement>("#vlc-pos")!;
   const pill = root.querySelector<HTMLElement>("#vlc-pos-pill")!;
   const session = p.session;
-  const ceilingLive = s.ceilings[0]?.status === "live";
+  const receiving = s.receivers.some((r) => r.status === "live");
 
   const [pillClass, pillText] = p.live.running ? ["pill-info", "Live"]
     : p.job ? ["pill-info", "Capturing"]
@@ -573,13 +463,13 @@ function renderPosition(root: HTMLElement, s: VlcStatus): void {
   pill.textContent = pillText;
 
   if (actionError && Date.now() > actionError.until) actionError = null;
-  // Rebuild only on a change, and never under a half-typed frequency.
-  const key = JSON.stringify([p.session, p.job, p.last, p.live, ceilingLive, actionError]);
-  if (key === positionKey || box.contains(document.activeElement) && document.activeElement?.tagName === "INPUT") return;
+  // Rebuild only on a change.
+  const key = JSON.stringify([p.session, p.job, p.last, p.live, receiving, actionError]);
+  if (key === positionKey) return;
   positionKey = key;
 
   const busy = p.job !== null;
-  const disabled = (extra = false) => (busy || !ceilingLive || extra ? "disabled" : "");
+  const disabled = (extra = false) => (busy || !receiving || extra ? "disabled" : "");
   const pct = (v: number | null) => v === null ? "—" : `${Math.round(v * 100)}%`;
   const parts: string[] = [];
 
@@ -596,23 +486,24 @@ function renderPosition(root: HTMLElement, s: VlcStatus): void {
   if (p.last && !p.live.running) {
     parts.push(`<div class="vlc-last ${p.last.ok ? "ok" : "err"}" role="status">${esc(p.last.message)}</div>`);
   }
-  if (!ceilingLive) {
-    parts.push(`<div class="vlc-last err">The ceiling ESP is not live, so captures and live prediction are unavailable.</div>`);
+  if (!receiving) {
+    parts.push(`<div class="vlc-last err">No wall receiver is reporting, so captures and live prediction are unavailable.</div>`);
   }
 
   if (!session) {
     parts.push(`
       <p class="vlc-text">A session holds one empty-room reference, the labelled captures and the
-        trained model. During each capture every sensing LED switches to the session frequency,
-        then returns to its previous setting.</p>
-      ${newSessionForm(p.default_frequency_hz, busy)}`);
+        trained model. Captures use the room's light as it is, so keep the lighting the same
+        for the reference, the captures and live prediction.</p>
+      ${newSessionForm(busy)}`);
   } else {
     const counts = session.counts;
     const trainedAll = p.marks.every((m) => counts[m.id]?.train > 0);
     const anyRows = p.marks.some((m) => counts[m.id]?.train || counts[m.id]?.test);
     parts.push(`
       <div class="info-row"><span class="info-key">Session</span><span class="info-val">${esc(session.id)}</span></div>
-      <div class="info-row"><span class="info-key">LED frequency</span><span class="info-val">${session.frequency_hz} Hz</span></div>
+      ${session.frequency_hz !== null ? `<div class="info-row"><span class="info-key">LED frequency</span><span class="info-val">${session.frequency_hz} Hz
+        (trained with the ceiling LEDs, which are gone: start a new session)</span></div>` : ""}
       <div class="info-row"><span class="info-key">Photodiodes</span><span class="info-val">${
         session.channels.length ? esc(session.channels.map((c) => c.label).join(", ")) : "Chosen by the reference"}</span></div>
 
@@ -664,7 +555,7 @@ function renderPosition(root: HTMLElement, s: VlcStatus): void {
       <details class="vlc-new-session">
         <summary>New session</summary>
         <p class="vlc-text">Starts over with a new reference. This session stays saved on the Pi.</p>
-        ${newSessionForm(session.frequency_hz, busy)}
+        ${newSessionForm(busy)}
       </details>`);
   }
   parts.push(`<p class="vlc-scope">${esc(p.scope)}</p>`);
@@ -675,16 +566,11 @@ function markLabel(p: VlcPosition, id: string | null): string {
   return p.marks.find((m) => m.id === id)?.label ?? id ?? "";
 }
 
-function newSessionForm(frequency: number, busy: boolean): string {
+function newSessionForm(busy: boolean): string {
   return `
     <form class="vlc-session-form">
-      <label>LED frequency
-        <input class="search-input" type="number" name="frequency" min="1" max="1000" step="1"
-               value="${frequency}" required> Hz</label>
       <button class="btn btn-primary" type="submit" ${busy ? "disabled" : ""}>Start session</button>
-    </form>
-    <div class="muted vlc-text">80 Hz is the setting the original model was validated at. Above about
-      190 Hz the LEDs look steady, but a model only works at the frequency it was trained at.</div>`;
+    </form>`;
 }
 
 function predictionView(p: VlcPosition): string {
@@ -730,7 +616,7 @@ function installPositionControls(root: HTMLElement): void {
       const label = btn.dataset.capture;
       const split = btn.dataset.split as "reference" | "train" | "test";
       const question = split === "reference"
-        ? "Capture the empty-room reference?\n\nNobody may be inside the room. The sensing LEDs change frequency for up to about thirty seconds."
+        ? "Capture the empty-room reference?\n\nNobody may be inside the room for up to about thirty seconds, and the lighting should be as it will be during use."
         : `Capture ${markLabel(p!, label)} (${split === "test" ? "test" : "training"})?\n\nThe person should be standing on the ${markLabel(p!, label)} mark, facing north, and stay still for up to about thirty seconds.`;
       if (confirm(question)) void run(btn, () => vlcActions.capture(label, split));
     } else if (btn.dataset.action === "undo") {
@@ -747,10 +633,9 @@ function installPositionControls(root: HTMLElement): void {
   box.addEventListener("submit", (e) => {
     e.preventDefault();
     const form = e.target as HTMLFormElement;
-    const hz = Number(new FormData(form).get("frequency"));
     const btn = form.querySelector<HTMLButtonElement>("button");
     const existing = latestVlc()?.position.session;
     if (existing && !confirm("Start a new session? The current one stays saved but is no longer used.")) return;
-    void run(btn, () => vlcActions.newSession(hz));
+    void run(btn, () => vlcActions.newSession());
   });
 }

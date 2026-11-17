@@ -329,7 +329,7 @@ function screenTexture(): THREE.Texture {
   g.fillStyle = "#9fb2cc";
   g.font = "9px monospace";
   const lines = ["$ ./run.sh", "Serving the twin on http://10.42.0.1/", "MQTT broker connected",
-    "VLC ceiling ESP live", "4 wall receivers live", "Plugs: mains, UPS, PC, monitor", "$ _"];
+    "Room camera online", "4 wall receivers live", "Plugs: mains, UPS, PC, monitor", "$ _"];
   lines.forEach((t, i) => g.fillText(t, 50, 48 + i * 18));
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;

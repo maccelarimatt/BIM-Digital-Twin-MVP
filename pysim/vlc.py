@@ -1,6 +1,5 @@
 """
-Visible-light sensing (VLC) room: wall photodiode receivers and the ceiling
-LED transmitter, over MQTT.
+Visible-light sensing (VLC) room: the wall photodiode receivers, over MQTT.
 
 The LightNet-Sense ESPs join the twin's own Wi-Fi as ordinary clients, like
 the smart plugs, and talk to the same mosquitto broker (see
@@ -10,13 +9,12 @@ lns/<role>/<id>/, where <id> is its station MAC as 12 hex digits:
   - status   "online" / "offline", retained; "offline" is its last will, so
              the broker reports a board that vanishes within ~15 s
   - info     retained JSON (IP, RSSI, firmware, pins, counters), every 10 s
-  - wave     wall receivers: binary blocks of 400 LEFT/RIGHT millivolt pairs
-             (100 ms at 4,000 samples/s), timed by their sample index
-  - leds     ceiling: retained LED frequencies, republished after each command
-  - env      ceiling: AM2301 temperature and humidity every 2.5 s
+  - wave     binary blocks of 400 LEFT/RIGHT millivolt pairs (100 ms at
+             4,000 samples/s), timed by their sample index
 
-The ceiling accepts {"id": n, "gpio": g, "hz": f} (or no gpio: every LED) on
-lns/ceiling/<id>/set and answers with "ack": n in its next leds record.
+The ceiling ESP that once drove the six sensing LEDs and carried an AM2301
+has been removed from the room; only the wall receivers (role "rx") remain.
+Other roles (the camera) go to the handlers registered with add_handler.
 
 Nothing here invents readings: a board that stops sending goes stale after
 five seconds, and with no broker at all `available` is false.
@@ -28,7 +26,6 @@ import json
 import logging
 import math
 import os
-import secrets
 import struct
 import threading
 import time
@@ -50,20 +47,7 @@ MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
 STALE_SECONDS = 5
 
-# ---------------------------------------------------------------------------
-# Room installation, as confirmed by the LightNet-Sense team (19 Oct 2026),
-# with the two inner LEDs moved off strapping pins 46 and 3 onto 12 and 14
-# when the boards were rewired for MQTT (vlc_firmware/README.md).
-# ---------------------------------------------------------------------------
-
-CEILING_MAC = "28:84:85:50:55:7c"
-LED_GPIOS = (9, 10, 11, 12, 13, 14)
-LED_LOCATIONS = {
-    13: "Outer north-east", 10: "Outer south-east", 11: "Outer north-west",
-    9: "Outer south-west", 12: "Inner north-west", 14: "Inner south-east",
-}
-LED_REPORTS = {11: "Team reported irregular oscillation on 12 October 2026."}
-
+# Room installation, as confirmed by the LightNet-Sense team (19 Oct 2026).
 # Wall receivers by station MAC. North has only its LEFT photodiode fitted.
 RECEIVERS = {
     "28:84:85:4f:1a:c0": {"wall": "North", "installed": ("left",)},
@@ -91,10 +75,6 @@ def _device_id(mac: str) -> str:
     return mac.replace(":", "")
 
 
-class ControlError(Exception):
-    """An LED command that could not be applied or confirmed."""
-
-
 class _Board:
     """What is known about one ESP."""
 
@@ -111,9 +91,6 @@ class _Board:
         self.rate = 0
         self.wave_at: float | None = None
         self.gaps = 0
-        # Ceiling
-        self.leds: dict | None = None
-        self.env: dict | None = None
 
 
 class VlcNetwork:
@@ -122,7 +99,6 @@ class VlcNetwork:
         self.host, self.port, self.timeout, self.clock = host, port, timeout, clock
         self._lock = threading.RLock()
         self._boards: dict[tuple[str, str], _Board] = {}
-        self._pending: dict[int, dict] = {}
         self._handlers: dict[str, list] = {}
         self._client = None
         self._connected = False
@@ -193,7 +169,7 @@ class VlcNetwork:
         if len(parts) != 4 or parts[0] != "lns":
             return False
         _, role, device_id, leaf = parts
-        if role not in ("rx", "ceiling"):
+        if role != "rx":
             for handler in self._handlers.get(role, ()):
                 handler(device_id, leaf, payload, retained)
             return bool(self._handlers.get(role))
@@ -219,15 +195,10 @@ class VlcNetwork:
                     return False
                 if not isinstance(data, dict):
                     return False
-                if leaf == "info":
-                    board.info = data
-                    ok = True
-                elif leaf == "leds" and role == "ceiling":
-                    ok = self._ingest_leds(board, data)
-                elif leaf == "env" and role == "ceiling":
-                    ok = self._ingest_env(board, data)
-                else:
+                if leaf != "info":
                     return False
+                board.info = data
+                ok = True
             if ok and not retained:
                 board.seen = self.clock()
                 board.online = True
@@ -259,34 +230,6 @@ class VlcNetwork:
         board.wave_at = self.clock()
         return True
 
-    def _ingest_leds(self, board: _Board, data: dict) -> bool:
-        leds = data.get("leds")
-        if not isinstance(leds, list) or not all(
-                isinstance(led, dict) and type(led.get("gpio")) is int
-                and type(led.get("hz")) is int and 1 <= led["hz"] <= 1000 for led in leds):
-            return False
-        board.leds = data
-        ack = data.get("ack")
-        pending = self._pending.get(ack) if type(ack) is int else None
-        if pending is not None and pending["mac"] == board.mac:
-            pending["result"] = data
-            pending["event"].set()
-        return True
-
-    def _ingest_env(self, board: _Board, data: dict) -> bool:
-        if data.get("status") not in {"ok", "timeout", "invalid_reading"}:
-            return False
-        for key, lower, upper in (("temperature_c", -40, 80), ("humidity_percent", 0, 100)):
-            value = data.get(key)
-            if data["status"] == "ok":
-                if type(value) not in (int, float) or not math.isfinite(value) \
-                        or not lower <= value <= upper:
-                    return False
-            elif value is not None:
-                return False
-        board.env = data
-        return True
-
     # -- reads --------------------------------------------------------------
 
     def _live(self, board: _Board, at: float | None) -> bool:
@@ -294,7 +237,7 @@ class VlcNetwork:
                 and self.clock() - at <= STALE_SECONDS)
 
     def snapshot(self, window_seconds: float = 0.1) -> dict:
-        """Every receiver and ceiling board. Cached for half a second per
+        """Every wall receiver. Cached for half a second per
         window, because each call runs a spectral estimate per photodiode."""
         window = round(max(0.0, min(4.0, window_seconds)), 3)
         now = self.clock()
@@ -307,11 +250,10 @@ class VlcNetwork:
             "connected": self._connected,
             "message": self._error,
             "receivers": self._receiver_states(window),
-            "ceilings": self._ceiling_states(),
         }
         if result["message"] is None:
             result["message"] = (
-                "Receiving the LightNet-Sense boards." if result["receivers"] or result["ceilings"]
+                "Receiving the LightNet-Sense boards." if result["receivers"]
                 else "Waiting for the LightNet-Sense ESPs on the twin's Wi-Fi.")
         if len(self._cache) > 8:
             self._cache.clear()
@@ -366,76 +308,6 @@ class VlcNetwork:
         order = list(RECEIVERS)
         nodes.sort(key=lambda n: order.index(n["mac"]) if n["mac"] in order else len(order))
         return nodes
-
-    def _ceiling_state(self, board: _Board) -> dict:
-        with self._lock:
-            info, leds, env, seen = dict(board.info), board.leds, board.env, board.seen
-        live = self._live(board, seen)
-        mine = board.mac == CEILING_MAC
-        rows = []
-        for led in sorted((leds or {}).get("leds", []), key=lambda l: l["gpio"]):
-            gpio = led["gpio"]
-            rows.append({"gpio": gpio, "frequency_hz": led["hz"],
-                         "location": LED_LOCATIONS.get(gpio) if mine else None,
-                         "in_use": gpio in LED_LOCATIONS if mine else None,
-                         "reported_issue": LED_REPORTS.get(gpio) if mine else None})
-        sensor = env if live and env else {
-            "status": "stale" if env else "waiting", "temperature_c": None, "humidity_percent": None}
-        age = self.clock() - seen if seen is not None else None
-        return {"mac": board.mac, "status": "live" if live else "stale", "online": board.online,
-                "data_age_seconds": round(max(0.0, age), 2) if age is not None else None,
-                "address": info.get("ip"), "rssi_dbm": info.get("rssi_dbm"),
-                "firmware": info.get("firmware"), "sensor": dict(sensor), "leds": rows}
-
-    def _ceiling_states(self) -> list[dict]:
-        return [self._ceiling_state(board) for board in self._boards_of("ceiling")]
-
-    def ceiling(self, mac: str = CEILING_MAC) -> dict | None:
-        with self._lock:
-            board = self._boards.get(("ceiling", mac))
-        return self._ceiling_state(board) if board else None
-
-    # -- control ------------------------------------------------------------
-
-    def set_frequency(self, mac: str, gpio: int | None, frequency_hz: int) -> dict:
-        """Set one LED output (or every one, with gpio None) and wait for the
-        ESP's matching acknowledgement. A requested value is never reported
-        as applied without it."""
-        if not isinstance(mac, str) or (mac != CEILING_MAC and _mac(_device_id(mac)) != mac):
-            raise ValueError("Unknown ceiling MAC address.")
-        if gpio is not None and (type(gpio) is not int or gpio not in LED_GPIOS):
-            raise ValueError("Choose one of the six LED GPIO outputs.")
-        if type(frequency_hz) is not int or not 1 <= frequency_hz <= 1000:
-            raise ValueError("Frequency must be a whole number from 1 to 1000 Hz.")
-        with self._lock:
-            board = self._boards.get(("ceiling", mac))
-            if board is None or not self._live(board, board.seen):
-                raise ControlError("The ceiling ESP is offline or stale. Wait for fresh telemetry.")
-            command_id = secrets.randbelow(0xFFFFFFFF) + 1
-            pending = {"mac": mac, "event": threading.Event(), "result": None}
-            self._pending[command_id] = pending
-        command = {"id": command_id, "hz": frequency_hz}
-        if gpio is not None:
-            command["gpio"] = gpio
-        topic = f"lns/ceiling/{_device_id(mac)}/set"
-        try:
-            for _ in range(3):
-                if not self.publish(topic, json.dumps(command), qos=1):
-                    raise ControlError("Not connected to the MQTT broker.")
-                if pending["event"].wait(self.timeout):
-                    result = pending["result"]
-                    if result.get("error"):
-                        raise ControlError(f"The ESP rejected the frequency: {result['error']}")
-                    applied = {led["gpio"]: led["hz"] for led in result["leds"]}
-                    wanted = [gpio] if gpio is not None else LED_GPIOS
-                    if any(applied.get(g) != frequency_hz for g in wanted):
-                        raise ControlError("The ESP acknowledged a different frequency.")
-                    self._cache.clear()
-                    return self._ceiling_state(board)
-            raise ControlError("No acknowledgement from the ceiling ESP; the frequency is unconfirmed.")
-        finally:
-            with self._lock:
-                self._pending.pop(command_id, None)
 
     def channel_statistics(self, since: float) -> dict[str, dict]:
         """Per photodiode ("mac:side"): samples received since `since`

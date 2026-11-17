@@ -1,6 +1,6 @@
 /**
  * Shared poller for the VLC room (/api/vlc, served by pysim/vlc.py and
- * pysim/vlc_position.py), plus the LED and position-model actions.
+ * pysim/vlc_position.py), plus the position-model and camera actions.
  *
  * One request a second feeds every listener. Pages ask for the waveform
  * window they display (setVlcWindow); the Overview needs none, so the
@@ -50,26 +50,6 @@ export interface VlcReceiver {
   photodiodes: VlcPhotodiode[];
 }
 
-export interface VlcLed {
-  gpio: number;
-  frequency_hz: number;
-  location: string | null;
-  in_use: boolean | null;
-  reported_issue: string | null;
-}
-
-export interface VlcCeiling {
-  mac: string;
-  status: "live" | "stale";
-  online: boolean | null;
-  data_age_seconds: number | null;
-  address: string | null;
-  rssi_dbm: number | null;
-  firmware: string | null;
-  sensor: { status: string; temperature_c: number | null; humidity_percent: number | null };
-  leds: VlcLed[];
-}
-
 export interface VlcMark { id: string; label: string; x: number; z: number }
 
 export interface VlcPrediction {
@@ -92,7 +72,8 @@ export interface VlcEvaluation {
 export interface VlcSession {
   id: string;
   created: string;
-  frequency_hz: number;
+  /** LED frequency of a session from before the ceiling ESP was removed. */
+  frequency_hz: number | null;
   channels: { key: string; label: string }[];
   reference: boolean;
   counts: Record<string, { train: number; test: number }>;
@@ -101,8 +82,6 @@ export interface VlcSession {
 
 export interface VlcPosition {
   marks: VlcMark[];
-  default_frequency_hz: number;
-  emitter_gpios: number[];
   scope: string;
   session: VlcSession | null;
   job: { kind: "capture" | "live"; label: string | null; split: string | null; message: string } | null;
@@ -117,7 +96,6 @@ export interface VlcStatus {
   connected: boolean;
   message: string;
   receivers: VlcReceiver[];
-  ceilings: VlcCeiling[];
   position: VlcPosition;
   /** The last still request: available is null until one is made. */
   camera: { url: string; online: boolean; available: boolean | null; error: string | null };
@@ -283,9 +261,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const vlcActions = {
-  setFrequency: (mac: string, gpio: number, frequency_hz: number) =>
-    post<VlcCeiling>("ceiling/frequency", { mac, gpio, frequency_hz }),
-  newSession: (frequency_hz: number) => post<VlcPosition>("position/session", { frequency_hz }),
+  newSession: () => post<VlcPosition>("position/session", {}),
   capture: (label: string, split: "reference" | "train" | "test") =>
     post<VlcPosition>("position/capture", { label, split }),
   undo: () => post<VlcPosition>("position/undo", {}),
@@ -337,32 +313,17 @@ export function channelUsable(rx: VlcReceiver, pd: VlcPhotodiode): boolean {
 export interface VlcSummary {
   receiversLive: number;
   receiversExpected: number;
-  ceilingLive: boolean;
-  /** The sensing LEDs' frequency when they all share one, else null. */
-  ledHz: number | null;
-  ledsMixed: boolean;
-  temperatureC: number | null;
-  humidityPercent: number | null;
   /** The live light-sensing prediction's mark, when one is running. */
   position: string | null;
   cameraOnline: boolean;
 }
 
 export function vlcSummary(s: VlcStatus): VlcSummary {
-  const ceiling = s.ceilings[0];
-  const ceilingLive = ceiling?.status === "live";
-  const freqs = [...new Set((ceiling?.leds ?? []).filter((l) => l.in_use).map((l) => l.frequency_hz))];
-  const sensorOk = ceilingLive && ceiling.sensor.status === "ok";
   const pred = s.position.live.prediction;
   const mark = pred?.status === "live" ? s.position.marks.find((m) => m.id === pred.label) : undefined;
   return {
     receiversLive: s.receivers.filter((r) => r.status === "live").length,
     receiversExpected: 4,
-    ceilingLive,
-    ledHz: ceilingLive && freqs.length === 1 ? freqs[0] : null,
-    ledsMixed: ceilingLive && freqs.length > 1,
-    temperatureC: sensorOk ? ceiling.sensor.temperature_c : null,
-    humidityPercent: sensorOk ? ceiling.sensor.humidity_percent : null,
     position: s.position.live.running && mark ? mark.label : null,
     cameraOnline: s.camera.online,
   };

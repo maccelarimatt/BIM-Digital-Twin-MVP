@@ -9,7 +9,7 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/plugs[...]             Tasmota smart plugs over MQTT (pysim/plugs.py)
   - /api/assistant[/chat]       help chatbot via a hosted model (pysim/assistant.py)
   - /api/settings/status        station status threshold and colours (pysim/status_settings.py)
-  - /api/vlc[...]               VLC room: wall photodiodes, ceiling LEDs and the
+  - /api/vlc[...]               VLC room: wall photodiodes and the
                                 position model, over MQTT (pysim/vlc.py, pysim/vlc_position.py)
   - /api/vlc/camera.jpg         still from the VLC room's ceiling camera (pysim/vlc_camera.py)
   - /api/vlc/camera/reference   POST: empty-room reference for camera people tracking
@@ -411,15 +411,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         position = vlc_position.manager
         try:
-            if action == "ceiling/frequency":
-                # Manual LED changes would corrupt a capture in progress.
-                if position.busy():
-                    raise vlc_position.Busy("A position capture or live prediction is using the LEDs.")
-                self._send_json(vlc.network.set_frequency(
-                    body.get("mac", vlc.CEILING_MAC), body.get("gpio"), body.get("frequency_hz")))
-            elif action == "position/session":
-                self._send_json(position.new_session(
-                    body.get("frequency_hz", vlc_position.DEFAULT_FREQUENCY_HZ)))
+            if action == "position/session":
+                self._send_json(position.new_session())
             elif action == "position/capture":
                 label, split = str(body.get("label", "")), str(body.get("split", ""))
                 result = position.start_capture(label, split)
@@ -444,8 +437,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
         except vlc_position.Busy as exc:
-            self._send_json({"error": str(exc)}, http.HTTPStatus.CONFLICT)
-        except vlc.ControlError as exc:
             self._send_json({"error": str(exc)}, http.HTTPStatus.CONFLICT)
         except vlc_camera.CameraError as exc:
             self._send_json({"error": f"Camera unavailable: {exc}"}, http.HTTPStatus.SERVICE_UNAVAILABLE)

@@ -1756,13 +1756,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .vlc-ch-poor .vlc-ch-name::after { content: " · gaps"; color: var(--warn); letter-spacing: 0; font-weight: 500; }
 .vlc-ch-unfitted { opacity: 0.6; }
 
-.vlc-leds td { padding: 8px 16px; }
-.vlc-leds .muted-row td { opacity: 0.6; }
-.vlc-leds th.num { text-align: right; }
-.vlc-led-form { display: flex; gap: 6px; align-items: center; }
-.vlc-led-form .vlc-hz { min-width: 0; width: 90px; }
-.vlc-led-error { margin: 0; padding: 10px 18px 14px; color: var(--danger); font-size: 13px; }
-.vlc-led-error[hidden] { display: none; }
+.vlc-action-error { margin: 0; padding: 10px 18px 14px; color: var(--danger); font-size: 13px; }
+.vlc-action-error[hidden] { display: none; }
 
 .vlc-pos { padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
 .vlc-pos .info-row { padding: 4px 0; }
@@ -1820,7 +1815,6 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   color: var(--text);
   pointer-events: none;
 }
-.vlc-label-led { border-color: #b8901f; }
 .vlc-label-mark { color: var(--accent); font-weight: 600; }
 .vlc-label-pred { border-color: #22d3ee; font-weight: 700; font-size: 12px; }
 @media (max-width: 700px) {

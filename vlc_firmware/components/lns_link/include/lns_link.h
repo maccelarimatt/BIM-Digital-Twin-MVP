@@ -19,7 +19,7 @@
 typedef void (*lns_link_message_cb)(const char *leaf, const char *data, int length);
 
 typedef struct {
-    const char *role;             /* "ceiling" or "rx" */
+    const char *role;             /* "rx" */
     const char *subscribe_leaf;   /* NULL for none, e.g. "set" */
     lns_link_message_cb on_message;
     void (*on_connected)(void);   /* republish retained state, MQTT task */

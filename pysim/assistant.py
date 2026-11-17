@@ -321,15 +321,6 @@ def _vlc_lines() -> list[str]:
                      + (f"; {readings}" if readings and rx["status"] == "live" else "") + ".")
     if not v["receivers"]:
         lines.append("- No wall receivers have reported.")
-    for c in v["ceilings"]:
-        leds = ", ".join(f"{l['location'] or 'GPIO ' + str(l['gpio'])} {l['frequency_hz']} Hz"
-                         for l in c["leds"])
-        sensor = c["sensor"]
-        env = (f"{sensor['temperature_c']} °C, {sensor['humidity_percent']}% humidity"
-               if sensor["status"] == "ok" else f"AM2301 {sensor['status']}")
-        lines.append(f"- Ceiling ESP {c['mac']}: {c['status']}; {env}; LEDs: {leds}.")
-    if not v["ceilings"]:
-        lines.append("- The ceiling ESP has not reported.")
     return lines
 
 
@@ -378,12 +369,14 @@ Pages (tabs along the top):
   its cables coloured by supply (green mains, amber battery, red none). The
   sidebar's "VLC room" block summarises the room and links to it.
 - VLC Room: the LightNet-Sense visible-light sensing room. Each wall
-  receiver's photodiodes (voltage, waveform, measured frequency), the six
-  ceiling LED transmitters (set each one's frequency, 1-1000 Hz), the
-  ceiling AM2301 temperature and humidity, the ceiling camera with people
-  tracking, and the light-sensing position model (empty-room reference,
-  captures on the floor marks, Train, live prediction). "Room in 3D" shows
-  the room model with the LEDs, photodiodes and the live position.
+  receiver's photodiodes (voltage, waveform, measured frequency), the
+  ceiling camera with people tracking, and the light-sensing position model
+  (empty-room reference, captures on the floor marks, Train, live
+  prediction), which uses the room's light as it is. The room's ceiling ESP
+  (the six sensing LEDs and its temperature sensor) has been removed, so
+  there are no LED frequency controls or room temperature here. "Room in
+  3D" shows the room model with the photodiodes, the desk equipment and
+  the live position.
 
 Splitting a station: by default a station is one unit on one plug. Turning
 on "Split into components" (Digital Twin station panel or the Split switch

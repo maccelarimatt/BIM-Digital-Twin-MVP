@@ -185,11 +185,11 @@ export function mountOverviewPage(root: HTMLElement): void {
         <header class="card-header">
           <div>
             <h3>VLC Room</h3>
-            <div class="card-sub">LightNet-Sense · ceiling LED transmitters, wall photodiodes and ceiling camera</div>
+            <div class="card-sub">LightNet-Sense · wall photodiodes, ceiling camera and the desk's power chain</div>
           </div>
           <div class="page-actions">
             <span class="pill pill-neutral" id="vlc-summary-pill">Connecting…</span>
-            <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
+            <a class="btn" href="#/sensing">Sensing</a>
             <a class="btn" href="#/room">Room in 3D</a>
           </div>
         </header>
@@ -333,9 +333,10 @@ function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
   const pill = root.querySelector<HTMLElement>("#vlc-summary-pill")!;
   const reachable = !!s && !vlcUnreachable();
   const v = reachable ? vlcSummary(s) : null;
-  const boards = v ? v.receiversLive + Number(v.ceilingLive) : 0;
-  pill.className = `pill ${!v ? "pill-warn" : boards === 5 ? "pill-ok" : boards ? "pill-warn" : "pill-neutral"}`;
-  pill.textContent = !v ? "Pi not answering" : boards ? `${boards}/5 boards live` : "No boards reporting";
+  const boards = v ? v.receiversLive : 0;
+  const expected = v?.receiversExpected ?? 4;
+  pill.className = `pill ${!v ? "pill-warn" : boards === expected ? "pill-ok" : boards ? "pill-warn" : "pill-neutral"}`;
+  pill.textContent = !v ? "Pi not answering" : boards ? `${boards}/${expected} boards live` : "No boards reporting";
 
   const kpis: Kpi[] = [
     {
@@ -345,18 +346,10 @@ function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
       sub: "BPW34 photodiodes · 4,000 samples/s",
     },
     {
-      key: "vlc-leds", label: "Sensing LEDs",
-      value: v?.ledHz != null ? String(v.ledHz) : v?.ledsMixed ? "Mixed" : NO_VALUE,
-      unit: v?.ledHz != null ? "Hz" : undefined,
-      status: v && !v.ceilingLive ? "warning" : "normal",
-      sub: v?.ceilingLive ? "Six ceiling transmitters" : "Ceiling ESP not reporting",
-    },
-    {
-      key: "vlc-temp", label: "Room temperature",
-      value: v?.temperatureC != null ? v.temperatureC.toFixed(1) : NO_VALUE,
-      unit: v?.temperatureC != null ? "°C" : undefined,
-      status: v?.temperatureC != null ? temperatureStatus(v.temperatureC) : "normal",
-      sub: v?.temperatureC != null ? `AM2301 · ${v.humidityPercent?.toFixed(0) ?? NO_VALUE}% RH` : "AM2301 on the ceiling ESP",
+      key: "vlc-camera", label: "Room camera",
+      value: v ? (v.cameraOnline ? "Online" : "Offline") : NO_VALUE,
+      status: v && !v.cameraOnline ? "warning" : "normal",
+      sub: v?.cameraOnline ? "Ceiling camera Pi over MQTT" : "Camera Pi not on the twin's Wi-Fi",
     },
     {
       key: "vlc-position", label: "Light-sensing position",
@@ -618,11 +611,8 @@ function refreshHardwareList(root: HTMLElement): void {
   const vlc = latestVlc();
   if (vlc) {
     const live = vlc.receivers.filter((r) => r.status === "live").length;
-    const ceiling = vlc.ceilings[0];
     rows.push(
       ["VLC wall receivers", live > 0, `${live} of 4 live via MQTT`],
-      ["VLC ceiling ESP", ceiling?.status === "live",
-        ceiling?.status === "live" ? `Live · ${ceiling.address ?? "Wi-Fi"}` : ceiling ? "Not reporting" : "Not seen"],
       ["VLC room camera", vlc.camera.online, vlc.camera.online ? "Online via MQTT" : "Offline"],
     );
   }

@@ -4,8 +4,6 @@
  * The LightNet-Sense room model (from the team's Blender reconstruction)
  * with the measured sensing installation overlaid and kept live:
  *
- *   - the six ceiling LED transmitters, lit while the ceiling ESP reports
- *     them, labelled with their current frequency
  *   - the seven wall photodiodes, coloured by whether their current window
  *     passes the position model's quality checks
  *   - the position model's standing marks on the floor
@@ -25,7 +23,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
-import { LEDS, PHOTODIODES, ROOM, ROOM_MODEL } from "../data/vlcRoom";
+import { PHOTODIODES, ROOM, ROOM_MODEL } from "../data/vlcRoom";
 import { areaStates, formatWatts, type AreaDeviceState } from "../data/workstations";
 import { onPlugs, type PlugStatus } from "../plugsClient";
 import { cameraFrameHtml, mountRoomCamera } from "../roomCamera";
@@ -46,8 +44,6 @@ import {
 } from "../vlcClient";
 
 const COLOURS = {
-  ledLive: 0xffd34d,
-  ledOff: 0x6b7280,
   usable: 0x22c55e,
   poor: 0xf59e0b,
   stale: 0xef4444,
@@ -114,7 +110,7 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
       </header>
       <div class="twin-vlc-links">
         <a class="btn" href="#/twin">‹ Lab twin</a>
-        <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
+        <a class="btn" href="#/sensing">Sensing</a>
       </div>
       <section class="info-block" aria-label="Room power">
         <div class="station-legend-title">Power · mains → UPS → PC and monitor</div>
@@ -136,8 +132,6 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
       </section>
       <section class="info-block station-legend" aria-label="Legend">
         <div class="station-legend-title">Legend</div>
-        ${legendRow(COLOURS.ledLive, "Sensing LED, reporting")}
-        ${legendRow(COLOURS.ledOff, "Sensing LED, no readback")}
         ${legendRow(COLOURS.usable, "Photodiode at full rate")}
         ${legendRow(COLOURS.poor, "Photodiode losing samples")}
         ${legendRow(COLOURS.stale, "Receiver board not reporting")}
@@ -152,18 +146,17 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
       <section class="info-block room-toggles">
         <label><input type="checkbox" data-toggle="ceiling" ${toggles.ceiling ? "checked" : ""}> Show ceiling</label>
         <label><input type="checkbox" data-toggle="labels" ${toggles.labels ? "checked" : ""}> Show labels</label>
-        <label><input type="checkbox" data-toggle="paths" ${toggles.paths ? "checked" : ""}> Show LED-to-photodiode paths</label>
       </section>
       <section class="info-block">
         <div class="info-row"><span class="info-key">Source</span><span class="info-val"><code>models/vlc-room.glb</code></span></div>
         <div class="info-row"><span class="info-key">Room</span><span class="info-val">${ROOM.width} × ${ROOM.depth} × ${ROOM.height} m</span></div>
         <div class="info-row"><span class="info-key">Receivers live</span><span class="info-val" id="room-rx">—</span></div>
-        <div class="info-row"><span class="info-key">LED frequency</span><span class="info-val" id="room-hz">—</span></div>
       </section>
       <section class="info-block">
         <div class="info-note">
-          A person standing in the room shadows some LED-to-photodiode paths.
-          The position model matches that pattern to the nearest trained mark;
+          A person standing in the room shadows some of the light reaching
+          the photodiodes. The position model matches that pattern to the
+          nearest trained mark;
           train it and start live prediction on the Sensing page.
         </div>
       </section>
@@ -182,7 +175,6 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
     for (const obj of ceiling) obj.visible = t.ceiling;
     overlay.setLabels(t.labels);
     devices.setLabels(t.labels);
-    overlay.setPaths(t.paths);
     try { localStorage.setItem(TOGGLES_KEY, JSON.stringify(t)); } catch { /* not remembered */ }
   };
   root.querySelector(".room-toggles")!.addEventListener("change", apply);
@@ -201,10 +193,10 @@ function legendRow(colour: number, label: string): string {
     <span>${label}</span><span></span></div>`;
 }
 
-interface Toggles { ceiling: boolean; labels: boolean; paths: boolean }
+interface Toggles { ceiling: boolean; labels: boolean }
 
 function loadToggles(): Toggles {
-  const fallback = { ceiling: false, labels: true, paths: false };
+  const fallback = { ceiling: false, labels: true };
   try {
     return { ...fallback, ...JSON.parse(localStorage.getItem(TOGGLES_KEY) ?? "{}") };
   } catch {
@@ -214,7 +206,7 @@ function loadToggles(): Toggles {
 
 function readToggles(root: HTMLElement): Toggles {
   const on = (name: string) => root.querySelector<HTMLInputElement>(`[data-toggle='${name}']`)!.checked;
-  return { ceiling: on("ceiling"), labels: on("labels"), paths: on("paths") };
+  return { ceiling: on("ceiling"), labels: on("labels") };
 }
 
 // ---------------------------------------------------------------------
@@ -377,7 +369,6 @@ function renderPower(root: HTMLElement, s: PlugStatus | null): void {
 interface Overlay {
   update(s: VlcStatus): void;
   setLabels(on: boolean): void;
-  setPaths(on: boolean): void;
 }
 
 function label(text: string, cls: string): CSS2DObject {
@@ -397,16 +388,6 @@ function buildOverlay(group: THREE.Group): Overlay {
   };
   let labelsOn = true;
 
-  // LEDs.
-  const leds = new Map<number, { mat: THREE.MeshStandardMaterial; text: CSS2DObject }>();
-  for (const [gpio, led] of Object.entries(LEDS)) {
-    const mat = new THREE.MeshStandardMaterial({ color: COLOURS.ledOff, emissive: COLOURS.ledOff, emissiveIntensity: 0.2 });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.05, 20, 12), mat);
-    mesh.position.set(...led.position);
-    group.add(mesh);
-    leds.set(Number(gpio), { mat, text: addLabel(mesh, label(`${led.label} · GPIO ${gpio}`, "vlc-label-led"), 0.12) });
-  }
-
   // Photodiodes.
   const diodes = new Map<string, { mat: THREE.MeshStandardMaterial; text: CSS2DObject; base: string }>();
   for (const [key, pd] of Object.entries(PHOTODIODES)) {
@@ -416,22 +397,6 @@ function buildOverlay(group: THREE.Group): Overlay {
     group.add(mesh);
     diodes.set(key, { mat, text: addLabel(mesh, label(pd.label, "vlc-label-pd"), 0.14), base: pd.label });
   }
-
-  // LED-to-photodiode paths, the light a person can shadow.
-  const paths = new THREE.Group();
-  paths.visible = false;
-  const pathLines = new Map<string, THREE.Line>();
-  for (const led of Object.values(LEDS)) {
-    for (const [key, pd] of Object.entries(PHOTODIODES)) {
-      const geometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(...led.position), new THREE.Vector3(...pd.position)]);
-      const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
-        color: COLOURS.ledLive, transparent: true, opacity: 0.25 }));
-      paths.add(line);
-      pathLines.set(`${led.label}|${key}`, line);
-    }
-  }
-  group.add(paths);
 
   // Standing marks, built when the server first lists them.
   const marks = new THREE.Group();
@@ -518,18 +483,6 @@ function buildOverlay(group: THREE.Group): Overlay {
     update(s) {
       buildMarks(s.position.marks);
       updateCameraPeople(s);
-      const ceiling = s.ceilings[0];
-      const ceilingLive = ceiling?.status === "live" && !vlcUnreachable();
-      for (const [gpio, led] of leds) {
-        const reading = ceiling?.leds.find((l) => l.gpio === gpio);
-        const on = ceilingLive && !!reading;
-        const colour = on ? COLOURS.ledLive : COLOURS.ledOff;
-        led.mat.color.setHex(colour);
-        led.mat.emissive.setHex(colour);
-        led.mat.emissiveIntensity = on ? 0.9 : 0.2;
-        led.text.element.textContent = `${LEDS[gpio].label} · ${on ? `${reading!.frequency_hz} Hz` : "no data"}`;
-      }
-      const usableKeys = new Set<string>();
       for (const [key, d] of diodes) {
         const [mac, side] = [key.slice(0, key.lastIndexOf(":")), key.slice(key.lastIndexOf(":") + 1)];
         const rx = s.receivers.find((r) => r.mac === mac);
@@ -538,18 +491,12 @@ function buildOverlay(group: THREE.Group): Overlay {
         let text = `${d.base} · not reporting`;
         if (rx && pd && rx.status === "live" && !vlcUnreachable()) {
           const usable = channelUsable(rx, pd);
-          if (usable) usableKeys.add(key);
           colour = usable ? COLOURS.usable : COLOURS.poor;
           text = `${d.base} · ${pd.mv ?? "—"} mV${usable ? "" : ` · ${Math.round(pd.waveform.coverage_fraction * 100)}% received`}`;
         }
         d.mat.color.setHex(colour);
         d.text.element.textContent = text;
       }
-      for (const [id, line] of pathLines) {
-        const key = id.slice(id.indexOf("|") + 1);
-        line.visible = ceilingLive && usableKeys.has(key);
-      }
-
       const pred = s.position.live.prediction;
       const mark = s.position.marks.find((m) => m.id === pred?.label);
       const show = !!(s.position.live.running && pred?.status === "live" && mark);
@@ -568,9 +515,6 @@ function buildOverlay(group: THREE.Group): Overlay {
       // The prediction keeps its label: it is the point of the view.
       figureText.visible = figure.visible;
     },
-    setPaths(on) {
-      paths.visible = on;
-    },
   };
 }
 
@@ -582,10 +526,6 @@ function renderAside(root: HTMLElement, s: VlcStatus): void {
   root.querySelector<HTMLElement>("#room-compare")!.innerHTML = comparisonHtml(compareEstimates(s));
   const live = s.receivers.filter((r) => r.status === "live").length;
   root.querySelector<HTMLElement>("#room-rx")!.textContent = vlcUnreachable() ? "—" : `${live} of 4`;
-  const ceiling = s.ceilings[0];
-  const freqs = [...new Set(ceiling?.leds.filter((l) => l.in_use).map((l) => l.frequency_hz) ?? [])];
-  root.querySelector<HTMLElement>("#room-hz")!.textContent =
-    ceiling?.status !== "live" ? "—" : freqs.length === 1 ? `${freqs[0]} Hz` : "Mixed";
 
   const box = root.querySelector<HTMLElement>("#room-position")!;
   const p = s.position;
