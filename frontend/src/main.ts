@@ -16,7 +16,8 @@
  * ceiling LEDs, camera and light-sensing position model come from /api/vlc
  * (see vlcClient.ts). All of the room's hardware reaches the Pi over the
  * same Wi-Fi and MQTT broker as the plugs. The lab assistant chat
- * (assistant.ts) floats over every page.
+ * (assistant.ts) floats over every page, and a banner under the navigation
+ * (powerAlerts.ts) reports the VLC room's power alerts on every page.
  */
 
 // Bidvest's typeface, bundled rather than loaded from Google Fonts: phones on
@@ -26,6 +27,7 @@ import "./style.css";
 
 import { mountAssistant } from "./assistant";
 import { mountNav } from "./nav";
+import { mountPowerAlerts } from "./powerAlerts";
 import { mountAssetsPage } from "./pages/assets";
 import { mountOverviewPage, repaintOverviewCharts } from "./pages/overview";
 import { mountPlugsPage } from "./pages/plugs";
@@ -56,6 +58,10 @@ function start(app: HTMLElement): void {
   navEl.id = "nav";
   app.appendChild(navEl);
   mountNav(navEl);
+
+  const alertEl = document.createElement("div");
+  app.appendChild(alertEl);
+  mountPowerAlerts(alertEl);
 
   const pages = document.createElement("main");
   pages.id = "pages";

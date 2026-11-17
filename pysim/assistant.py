@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 import plugs
+import power_chain
 import sensors
 import status_settings
 import vlc
@@ -71,11 +72,15 @@ COMPONENT_LABELS = {
     "power_supply": "DC power supply",
     "function_generator": "function generator",
 }
-DSL_LABELS = {
+AREA_LABELS = {
     "dsl_monitor_1": "DSL Lab monitor 1",
     "dsl_monitor_2": "DSL Lab monitor 2",
-    "dsl_vlc_lights": "DSL Lab VLC room lights",
     "dsl_oscilloscope": "DSL Lab oscilloscope",
+    "vlc_mains": "VLC room mains supply",
+    "vlc_ups": "VLC room UPS",
+    "vlc_pc": "VLC room PC",
+    "vlc_monitor": "VLC room monitor",
+    "dsl_vlc_lights": "VLC room lights",
 }
 
 
@@ -215,8 +220,8 @@ def _plug_line(p: dict) -> str:
 
 
 def _target_name(target: str) -> str:
-    if target in DSL_LABELS:
-        return DSL_LABELS[target]
+    if target in AREA_LABELS:
+        return AREA_LABELS[target]
     station, _, component = target.partition(":")
     name = station.replace("workstation_", "Station ")
     return f"{name} {COMPONENT_LABELS.get(component, component)}" if component else name
@@ -281,8 +286,23 @@ def snapshot() -> str:
     for target in sorted(active):
         lines.append(f"- {_target_name(target)}: plug {active[target]}, "
                      f"{_target_status(by_topic.get(active[target]))}.")
+    lines.extend(_power_lines(s["power_chain"]))
     lines.extend(_vlc_lines())
     return "\n".join(lines)
+
+
+def _power_lines(chain: dict) -> list[str]:
+    """The VLC room's mains -> UPS -> PC and monitor chain (power_chain.py)."""
+    if chain["mode"] == "unmonitored":
+        return ["VLC room power chain (mains -> UPS -> PC and monitor): no plugs allocated yet."]
+    lines = ["VLC room power chain (mains socket outside the north wall -> UPS -> "
+             "PC and monitor, each on its own smart plug):"]
+    for node in power_chain.NODES:
+        n = chain["nodes"][node["id"]]
+        lines.append(f"- {node['label']}: {n['summary']}.")
+    for a in chain["alerts"]:
+        lines.append(f"ALERT ({a['level']}, since {a['since']}): {a['text']}")
+    return lines
 
 
 def _vlc_lines() -> list[str]:
@@ -344,11 +364,18 @@ Pages (tabs along the top):
   or no plug; "Show every matching station" shows their labels without
   opening each table. "Edit" on the sidebar's "Power status" legend changes
   the in-use threshold and colours for every screen. The "DSL Lab" label in
-  the north-east pocket, by the VLC room, opens its devices: two monitors,
-  the VLC room lights and an oscilloscope, each on its own plug. Click a
-  device (or choose it under "DSL Lab" in the sidebar's "Station" dropdown)
-  to open it in the same panel as a station: readings, on/off switch and
-  plug picker. Smart Plugs also lists them in its Station column. The
+  the north-east pocket, by the VLC room, opens its devices: two monitors
+  and an oscilloscope, each on its own plug. The "VLC Room" label opens the
+  room's electrical components: the mains supply (a socket outside the
+  room's north wall), the UPS it feeds, the PC and monitor the UPS feeds,
+  and the room lights (one component for both ceiling fittings). Click a
+  device (or choose it under "DSL Lab" or "VLC Room" in the sidebar's
+  "Station" dropdown) to open it in the same panel as a station: readings,
+  on/off switch and plug picker. Smart Plugs also lists them in its
+  Station column. When the mains is lost, the UPS's output is lost, or a
+  link is switched off, a red or amber banner appears at the top of every
+  page until power returns; the Room in 3D page shows the same chain with
+  its cables coloured by supply (green mains, amber battery, red none). The
   sidebar's "VLC room" block summarises the room and links to it.
 - VLC Room: the LightNet-Sense visible-light sensing room. Each wall
   receiver's photodiodes (voltage, waveform, measured frequency), the six

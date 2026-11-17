@@ -25,9 +25,11 @@ src/
 ├── main.ts, router.ts, nav.ts     page shell and hash routes
 ├── pages/                         overview, twin, sensing (VLC Room), room (VLC room 3D), assets, plugs
 ├── viewer.ts, sceneMaterials.ts   3D viewer setup and lab styling
-├── stationLayer.ts, stationPanel.ts, dslLayer.ts, ifcItems.ts
-│                                  workstation labels, panel and DSL Lab devices
+├── stationLayer.ts, stationPanel.ts, areaLayer.ts, ifcItems.ts
+│                                  workstation labels, panel, DSL Lab and VLC Room devices
 ├── vlcRoomInLab.ts                the VLC room placed in the lab model
+├── vlcRoomDesk.ts                 the VLC room's desk, PC, UPS, monitor, socket and cables
+├── powerAlerts.ts                 the VLC room power-alert banner on every page
 ├── telemetry.ts, plugsClient.ts, vlcClient.ts, statusSettings.ts
 │                                  pollers for the server's APIs
 ├── assistant.ts                   help chat

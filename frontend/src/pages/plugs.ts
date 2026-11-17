@@ -16,7 +16,7 @@
  * they are always escaped before reaching innerHTML.
  */
 
-import { COMPONENTS, DSL_DEVICES, WORKSTATIONS, targetId, targetLabel } from "../data/workstations";
+import { AREAS, COMPONENTS, WORKSTATIONS, targetId, targetLabel } from "../data/workstations";
 import {
   allocatePlug,
   api,
@@ -166,8 +166,8 @@ function stationSelect(s: PlugStatus, topic: string): string {
     ? `<optgroup label="${ws.label} (split)">${COMPONENTS.map((c) =>
         option(targetId(ws.id, c.id), `${ws.label} · ${c.label}`)).join("")}</optgroup>`
     : option(ws.id, ws.label)).join("")
-    + `<optgroup label="DSL Lab">${DSL_DEVICES.map((d) =>
-        option(d.id, `DSL Lab · ${d.label}`)).join("")}</optgroup>`;
+    + AREAS.map((area) => `<optgroup label="${area.label}">${area.devices.map((d) =>
+        option(d.id, `${area.label} · ${d.label}`)).join("")}</optgroup>`).join("");
   // An allocation kept for a station's other mode is still selectable.
   const stationId = current.split(":")[0];
   const inactive = current && split.has(stationId) !== current.includes(":")

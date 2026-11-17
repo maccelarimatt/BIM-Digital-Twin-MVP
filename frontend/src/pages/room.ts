@@ -10,15 +10,28 @@
  *     passes the position model's quality checks
  *   - the position model's standing marks on the floor
  *   - the light-sensing prediction, when live prediction is running
+ *   - the desk with its PC, UPS, monitor, keyboard, mouse and chair, the
+ *     mains socket outside the north wall and the cables between them
+ *     (vlcRoomDesk.ts), coloured by the room's power chain
+ *   - the room's two light fittings as one component on one plug, lit
+ *     while it is switched on
  *
- * The ceiling slab is hidden by default so the room reads from above.
+ * Each electrical component has a label with its plug's state; clicking it
+ * opens the station panel in the sidebar to switch it or pick its plug.
+ * The ceiling slab is hidden by default so the room reads from above; the
+ * light fittings stay.
  */
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import { LEDS, PHOTODIODES, ROOM, ROOM_MODEL } from "../data/vlcRoom";
+import { areaStates, formatWatts, type AreaDeviceState } from "../data/workstations";
+import { onPlugs, type PlugStatus } from "../plugsClient";
 import { cameraFrameHtml, mountRoomCamera } from "../roomCamera";
+import { setStatusClass } from "../stationLayer";
+import { mountStationPanel } from "../stationPanel";
+import { buildRoomDesk, SUPPLY_COLOURS } from "../vlcRoomDesk";
 import { bootViewer, CSS2DObject, type ViewerHandles } from "../viewer";
 import {
   channelUsable,
@@ -103,6 +116,12 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
         <a class="btn" href="#/twin">‹ Lab twin</a>
         <a class="btn" href="#/sensing">Sensing &amp; LEDs</a>
       </div>
+      <section class="info-block" aria-label="Room power">
+        <div class="station-legend-title">Power · mains → UPS → PC and monitor</div>
+        <div id="room-power" class="room-power-mode supply-unknown">Waiting for the Pi…</div>
+        <div id="room-power-detail" class="muted"></div>
+      </section>
+      <section class="info-block" id="room-station" aria-label="Selected component"></section>
       <section class="info-block" aria-label="Light-sensing position">
         <div class="station-legend-title">Light-sensing position</div>
         <div id="room-position" class="vlc-pred muted">Waiting for the Pi…</div>
@@ -125,6 +144,10 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
         ${legendRow(COLOURS.mark, "Standing mark")}
         ${legendRow(COLOURS.prediction, "Light-sensing prediction")}
         ${legendRow(COLOURS.camera, "Person tracked by the camera")}
+        ${legendRow(SUPPLY_COLOURS.mains, "Cable on mains")}
+        ${legendRow(SUPPLY_COLOURS.battery, "Cable on UPS battery")}
+        ${legendRow(SUPPLY_COLOURS.none, "Cable with no power")}
+        ${legendRow(SUPPLY_COLOURS.unknown, "Cable not monitored")}
       </section>
       <section class="info-block room-toggles">
         <label><input type="checkbox" data-toggle="ceiling" ${toggles.ceiling ? "checked" : ""}> Show ceiling</label>
@@ -150,13 +173,15 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
 
   const viewerEl = root.querySelector<HTMLElement>("#viewer")!;
   const handles = await bootViewer(viewerEl);
-  const ceiling = await loadRoom(handles);
+  const { ceiling, lights } = await loadRoom(handles);
   const overlay = buildOverlay(handles.overlayGroup);
+  const devices = mountDevices(root, handles, lights);
 
   const apply = () => {
     const t = readToggles(root);
     for (const obj of ceiling) obj.visible = t.ceiling;
     overlay.setLabels(t.labels);
+    devices.setLabels(t.labels);
     overlay.setPaths(t.paths);
     try { localStorage.setItem(TOGGLES_KEY, JSON.stringify(t)); } catch { /* not remembered */ }
   };
@@ -196,15 +221,22 @@ function readToggles(root: HTMLElement): Toggles {
 // Room model
 // ---------------------------------------------------------------------
 
-/** Load the room and frame it; returns the ceiling objects for the toggle. */
-async function loadRoom(handles: ViewerHandles): Promise<THREE.Object3D[]> {
+/** Load the room and frame it; returns the ceiling objects for the toggle
+ * and the two light fittings' meshes (one component, lit together). */
+async function loadRoom(handles: ViewerHandles): Promise<{ ceiling: THREE.Object3D[]; lights: THREE.Mesh[] }> {
   const ceiling: THREE.Object3D[] = [];
+  const lights: THREE.Mesh[] = [];
   try {
     const gltf = await new GLTFLoader().loadAsync(ROOM_MODEL.url);
     const model = gltf.scene;
     model.scale.set(...ROOM_MODEL.scale);
     model.traverse((child) => {
-      if (child.name.startsWith("Ceiling")) ceiling.push(child);
+      // GLTFLoader turns spaces into underscores. The light fittings are
+      // the room lights component, so they stay when the slab is hidden.
+      const name = child.name.replace(/_/g, " ");
+      if (/^Ceiling \| (light frame|luminous diffuser)/.test(name)) {
+        if (child instanceof THREE.Mesh) lights.push(child);
+      } else if (name.startsWith("Ceiling")) ceiling.push(child);
       if (child instanceof THREE.Mesh) {
         child.castShadow = true;
         child.receiveShadow = true;
@@ -224,7 +256,118 @@ async function loadRoom(handles: ViewerHandles): Promise<THREE.Object3D[]> {
     new THREE.Vector3(-ROOM.width, -1, -ROOM.depth),
     new THREE.Vector3(ROOM.width, ROOM.height + 2, ROOM.depth),
   ));
-  return ceiling;
+  return { ceiling, lights };
+}
+
+// ---------------------------------------------------------------------
+// Desk, electrical components and lights
+// ---------------------------------------------------------------------
+
+interface Devices {
+  setLabels(on: boolean): void;
+}
+
+/** The desk and its components, their labels, the lights and the sidebar's
+ * power summary and station panel, all following the plugs. */
+function mountDevices(root: HTMLElement, handles: ViewerHandles, lights: THREE.Mesh[]): Devices {
+  const desk = buildRoomDesk();
+  handles.scene.add(desk.group);
+
+  // Both fittings share one material of their own, lit together, so they
+  // read as lit from above as well as below.
+  const lightMat = new THREE.MeshStandardMaterial({ color: 0xf4f4ef, emissive: 0x000000, roughness: 0.4 });
+  for (const mesh of lights) mesh.material = lightMat;
+
+  let selected: string | null = null;
+  const panel = mountStationPanel(root.querySelector<HTMLElement>("#room-station")!, (id) => {
+    selected = id;
+    highlight();
+  });
+
+  const markers = new Map<string, { element: HTMLButtonElement; object: CSS2DObject }>();
+  for (const [id, position] of Object.entries(desk.anchors)) {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.className = "workstation-node status-none";
+    element.innerHTML = `
+      <span class="workstation-node-dot" aria-hidden="true"></span>
+      <span class="workstation-node-name"></span>
+      <span class="workstation-node-power">No plug</span>`;
+    for (const eventName of ["pointerdown", "pointerup", "dblclick", "wheel"]) {
+      element.addEventListener(eventName, (event) => event.stopPropagation());
+    }
+    element.addEventListener("click", (event) => {
+      event.preventDefault();
+      selected = id;
+      highlight();
+      panel.show(id);
+    });
+    const object = new CSS2DObject(element);
+    object.position.copy(position);
+    handles.overlayGroup.add(object);
+    markers.set(id, { element, object });
+  }
+  const highlight = () => {
+    for (const [id, m] of markers) m.element.classList.toggle("selected", id === selected);
+  };
+
+  const label = (d: AreaDeviceState) => {
+    const m = markers.get(d.device.id);
+    if (!m) return;
+    setStatusClass(m.element, d.status);
+    m.element.querySelector(".workstation-node-name")!.textContent = d.device.label;
+    const supply = d.chain?.supply === "battery" ? " · battery" : "";
+    m.element.querySelector(".workstation-node-power")!.textContent =
+      (d.powerW === null ? d.detail : formatWatts(d.powerW)) + supply;
+    m.element.title = d.detail;
+    m.element.setAttribute("aria-label", `${d.device.label}, ${d.detail}. Open in the sidebar`);
+  };
+
+  const update = (s: PlugStatus | null) => {
+    desk.update(s);
+    const states = areaStates(s, "vlc");
+    for (const d of states) label(d);
+    const lightsState = states.find((d) => d.device.id === "dsl_vlc_lights")!;
+    const lit = !!lightsState.plug?.online && lightsState.plug.power !== "OFF";
+    lightMat.emissive.setHex(lit ? 0xfff6dc : 0x000000);
+    lightMat.emissiveIntensity = lit ? 1.1 : 0;
+    lightMat.color.setHex(lightsState.topic && !lit ? 0x8a8a86 : 0xf4f4ef);
+    renderPower(root, s);
+  };
+  onPlugs(update);
+
+  return {
+    setLabels(on) {
+      for (const m of markers.values()) m.object.visible = on;
+    },
+  };
+}
+
+const MODE_TEXT = {
+  unmonitored: ["No plugs allocated", "unknown"],
+  mains: ["On mains", "mains"],
+  battery: ["On UPS battery: mains lost", "battery"],
+  ups_lost: ["UPS output lost", "none"],
+  blackout: ["No power", "none"],
+  unknown: ["Partly monitored", "unknown"],
+} as const;
+
+function renderPower(root: HTMLElement, s: PlugStatus | null): void {
+  const mode = root.querySelector<HTMLElement>("#room-power")!;
+  const detail = root.querySelector<HTMLElement>("#room-power-detail")!;
+  const chain = s?.power_chain;
+  if (!chain) {
+    mode.className = "room-power-mode supply-unknown";
+    mode.textContent = s ? "Not reported by this server" : "Waiting for the Pi…";
+    detail.textContent = "";
+    return;
+  }
+  const [text, supply] = MODE_TEXT[chain.mode];
+  mode.className = `room-power-mode supply-${supply}`;
+  mode.textContent = text;
+  detail.textContent = chain.mode === "unmonitored"
+    ? "Allocate plugs to the mains supply, UPS, PC and monitor (click their labels) to follow the room's power."
+    : chain.alerts.map((a) => a.text).join(" ") || "Every monitored link has power.";
 }
 
 // ---------------------------------------------------------------------

@@ -123,7 +123,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
 #app {
   display: grid;
-  grid-template-rows: 112px 1fr;
+  /* Nav, the power-alert banner (empty when hidden), pages. */
+  grid-template-rows: 112px auto minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
 }
@@ -138,7 +139,10 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   z-index: 10;
 }
 
+#nav { grid-row: 1; }
+#power-alert { grid-row: 2; }
 #pages {
+  grid-row: 3;
   position: relative;
   overflow: hidden;
 }
@@ -1164,7 +1168,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
  * the canvas so neither one squeezes the 3D viewport. */
 @media (max-width: 900px) {
   #app {
-    grid-template-rows: 102px minmax(0, 1fr);
+    grid-template-rows: 102px auto minmax(0, 1fr);
     height: 100dvh;
   }
 
@@ -1835,3 +1839,79 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .vlc-label-camera { border-color: #f97316; font-weight: 600; }
 .vlc-tracking .info-row, #room-compare .info-row { gap: 12px; }
 #room-compare .info-val, .vlc-tracking .info-val { text-align: right; }
+
+/* ------------------------------------------------------------------ */
+/* VLC room power chain (powerAlerts.ts, stationPanel.ts, room.ts)     */
+/* ------------------------------------------------------------------ */
+
+/* Supply colours: green mains, amber UPS battery, red none, grey unknown. */
+:root {
+  --supply-mains:   #22c55e;
+  --supply-battery: #f59e0b;
+  --supply-none:    #ef4444;
+  --supply-unknown: #6b7280;
+}
+
+#power-alert {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 20px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #ffffff;
+  z-index: 9;
+}
+#power-alert[hidden] { display: none; }
+#power-alert.power-alert-critical { background: #b4232f; }
+#power-alert.power-alert-warning { background: #a95a0a; }
+.power-alert-icon { width: 22px; height: 22px; flex: none; fill: currentColor; }
+.power-alert-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.power-alert-text strong { font-weight: 700; }
+.power-alert-since { opacity: 0.85; margin-left: 6px; font-size: 13px; white-space: nowrap; }
+#power-alert .btn { color: #ffffff; background: transparent; border-color: rgba(255, 255, 255, 0.7); }
+#power-alert .btn:hover { background: rgba(255, 255, 255, 0.15); }
+#power-alert .link-btn { color: #ffffff; }
+@media (max-width: 700px) {
+  #power-alert { padding: 8px 14px; flex-wrap: wrap; font-size: 13px; }
+  .power-alert-text { flex-basis: calc(100% - 34px); }
+}
+
+.power-path { margin: 10px 0 12px; }
+.power-path ol { list-style: none; margin: 6px 0 0; padding: 0; }
+.power-path-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  column-gap: 8px;
+  padding: 0 0 10px;
+  font-size: 13px;
+}
+.power-path-step > .muted { grid-column: 2; }
+/* The wire down to the next link. */
+.power-path-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 14px;
+  bottom: 0;
+  width: 2px;
+  background: var(--border-strong);
+}
+.power-path-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  margin-top: 2px;
+  background: var(--supply-unknown);
+}
+.power-path-step.supply-mains .power-path-dot { background: var(--supply-mains); }
+.power-path-step.supply-battery .power-path-dot { background: var(--supply-battery); }
+.power-path-step.supply-none .power-path-dot { background: var(--supply-none); }
+.power-path-step.current strong { color: var(--accent); }
+
+.room-power-mode { font-weight: 700; font-size: 15px; margin: 6px 0; }
+.room-power-mode.supply-mains { color: var(--supply-mains); }
+.room-power-mode.supply-battery { color: var(--supply-battery); }
+.room-power-mode.supply-none { color: var(--supply-none); }
+.room-power-mode.supply-unknown { color: var(--muted); }

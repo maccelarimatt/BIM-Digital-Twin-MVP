@@ -1,12 +1,14 @@
 /**
- * The DSL Lab label on the Digital Twin page.
+ * Area labels on the Digital Twin page: the DSL Lab and the VLC Room.
  *
  * The DSL Lab is the work area by the VLC room in the lab's north-east
- * pocket (vlcRoomInLab.ts). Like a table, it has one summary label over
- * the open floor; clicking it shows a label over each of its devices: the
- * two monitors, the VLC room's lights and the oscilloscope. Each device is
- * fed by its own smart plug and shows that plug's state, in the same
- * colours and under the same label filter as the stations. Clicking a
+ * pocket, and the VLC Room the room itself (vlcRoomInLab.ts). Like a
+ * table, each has one summary label; clicking it shows a label by each of
+ * its devices (the DSL Lab's two monitors and oscilloscope; the room's
+ * mains supply, UPS, PC, monitor and lights). Each device is fed by its
+ * own smart plug and shows that plug's state, in the same colours and
+ * under the same label filter as the stations; a link in the room's power
+ * chain describes itself by its supply ("On UPS battery"). Clicking a
  * device selects it, which opens it in the twin's station panel
  * (stationPanel.ts) to switch it or pick its plug.
  */
@@ -15,18 +17,19 @@ import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
 import {
-  DSL_DEVICES,
-  dslStates,
+  AREAS,
+  areaStates,
   formatWatts,
   overallStatus,
-  type DslDeviceState,
+  type AreaDeviceState,
+  type AreaId,
 } from "./data/workstations";
 import { onPlugs } from "./plugsClient";
 import { SUMMARY_WORDS, setStatusClass, type LabelFilter } from "./stationLayer";
 import { STATUSES } from "./statusSettings";
-import type { DslAnchors } from "./vlcRoomInLab";
+import type { AreaAnchors } from "./vlcRoomInLab";
 
-export interface DslLayerHost {
+export interface AreaLayerHost {
   overlayGroup: THREE.Group;
   /** Called with the area's bounds when its label is opened, and null
    * when it is closed. */
@@ -35,9 +38,9 @@ export interface DslLayerHost {
   onSelect?: (deviceId: string) => void;
 }
 
-export interface DslLayer {
+export interface AreaLayer {
   /** Highlight a device and open the area, or clear the highlight (for
-   * null or any id that is not a DSL Lab device). */
+   * null or any id that is not one of this area's devices). */
   select(id: string | null): void;
   /** Limit which device labels are shown. */
   setFilter(filter: LabelFilter): void;
@@ -47,17 +50,19 @@ interface DeviceMarker {
   id: string;
   object: CSS2DObject;
   element: HTMLElement;
-  state: DslDeviceState | null;
+  state: AreaDeviceState | null;
 }
 
-export function mountDslLayer(host: DslLayerHost, anchors: DslAnchors): DslLayer {
+export function mountAreaLayer(host: AreaLayerHost, areaId: AreaId, anchors: AreaAnchors): AreaLayer {
+  const area = AREAS.find((a) => a.id === areaId)!;
+  const devices = area.devices;
   const label = document.createElement("div");
   label.className = "station-node status-none";
   label.innerHTML = `
     <button class="station-node-summary" type="button" aria-expanded="false"
-            aria-label="Show the DSL Lab's ${DSL_DEVICES.length} devices">
+            aria-label="Show ${area.label}'s ${devices.length} devices">
       <span class="station-node-dot" aria-hidden="true"></span>
-      <span class="station-node-name">DSL Lab</span>
+      <span class="station-node-name">${area.label}</span>
       <span class="station-node-count">no plugs</span>
       <span class="station-node-power">—</span>
       <svg class="station-node-chevron" viewBox="0 0 12 12" aria-hidden="true">
@@ -68,11 +73,11 @@ export function mountDslLayer(host: DslLayerHost, anchors: DslAnchors): DslLayer
   stopCameraEvents(label);
   const button = label.querySelector<HTMLButtonElement>(".station-node-summary")!;
   const labelObject = new CSS2DObject(label);
-  labelObject.name = "dsl-lab-overlay";
+  labelObject.name = `${area.id}-area-overlay`;
   labelObject.position.copy(anchors.label);
   host.overlayGroup.add(labelObject);
 
-  const markers = DSL_DEVICES.map((device): DeviceMarker => {
+  const markers = devices.map((device): DeviceMarker => {
     const element = document.createElement("button");
     element.type = "button";
     element.className = "workstation-node status-none";
@@ -115,7 +120,7 @@ export function mountDslLayer(host: DslLayerHost, anchors: DslAnchors): DslLayer
     expanded = open;
     label.classList.toggle("expanded", expanded);
     button.setAttribute("aria-expanded", String(expanded));
-    button.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} the DSL Lab's ${DSL_DEVICES.length} devices`);
+    button.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} ${area.label}'s ${devices.length} devices`);
     host.onOpen?.(expanded ? anchors.box : null);
   };
 
@@ -145,7 +150,7 @@ export function mountDslLayer(host: DslLayerHost, anchors: DslAnchors): DslLayer
   }
 
   onPlugs((status) => {
-    const states = dslStates(status);
+    const states = areaStates(status, areaId);
     const overall = overallStatus(states);
     const count = states.filter((s) => s.status === overall).length;
     const readings = states.filter((s) => s.powerW !== null);

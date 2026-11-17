@@ -5,9 +5,10 @@
  * it without leaving the model: switch its plug(s) on and off, change
  * which plug feeds it, and toggle it between one whole-station plug (the
  * default) and four instrument plugs (multimeter, oscilloscope, DC power
- * supply, function generator). It shows the DSL Lab's devices (two
- * monitors, the VLC room lights, an oscilloscope) the same way, each on a
- * single plug.
+ * supply, function generator). It shows the devices of the DSL Lab (two
+ * monitors and an oscilloscope) and the VLC Room (mains supply, UPS, PC,
+ * monitor and lights) the same way, each on a single plug; the room's
+ * power-chain links also show what feeds them.
  *
  * A station or device is picked by clicking its label in the 3D view or
  * from the dropdown here; the two stay in sync through the callbacks in
@@ -15,12 +16,14 @@
  */
 
 import {
-  DSL_DEVICES,
+  AREAS,
   WORKSTATIONS,
-  dslStates,
+  allAreaStates,
+  areaOf,
   formatWatts,
   stationStates,
   targetLabel,
+  type AreaDeviceState,
   type PlugState,
 } from "./data/workstations";
 import {
@@ -34,7 +37,7 @@ import {
 } from "./plugsClient";
 
 export interface StationPanel {
-  /** Show a station or DSL Lab device (or nothing, for null). Does not
+  /** Show a station or area device (or nothing, for null). Does not
    * call onPick. */
   show(id: string | null): void;
 }
@@ -51,12 +54,12 @@ export function mountStationPanel(
   host.innerHTML = `
     <label class="station-panel-pick">
       <span class="station-legend-title">Station</span>
-      <select class="search-input" data-role="pick" aria-label="Choose a workstation or DSL Lab device">
+      <select class="search-input" data-role="pick" aria-label="Choose a workstation or area device">
         <option value="">Choose a station…</option>
         ${WORKSTATIONS.map((ws) => `<option value="${ws.id}">${ws.label} · position ${ws.row}</option>`).join("")}
-        <optgroup label="DSL Lab">
-          ${DSL_DEVICES.map((d) => `<option value="${d.id}">${d.label}</option>`).join("")}
-        </optgroup>
+        ${AREAS.map((area) => `<optgroup label="${area.label}">
+          ${area.devices.map((d) => `<option value="${d.id}">${d.label}</option>`).join("")}
+        </optgroup>`).join("")}
       </select>
     </label>
     <div class="station-panel-body" aria-live="polite"></div>
@@ -70,7 +73,7 @@ export function mountStationPanel(
     if (!force && active instanceof HTMLSelectElement && body.contains(active)) return;
     pick.value = selected ?? "";
     body.innerHTML = !selected ? emptyHtml()
-      : DSL_DEVICES.some((d) => d.id === selected) ? deviceHtml(latestPlugs(), selected)
+      : areaOf(selected) ? deviceHtml(latestPlugs(), selected)
         : stationHtml(latestPlugs(), selected);
   };
 
@@ -163,7 +166,7 @@ function esc(s: unknown): string {
 function emptyHtml(): string {
   return `
     <p class="info-note">
-      Open a table (or the DSL Lab) in the model and click one of its
+      Open a table (or the DSL Lab or VLC Room) in the model and click one of its
       stations or devices, or choose one above, to see its live plug
       readings, switch it on or off, or pick its plug.
     </p>`;
@@ -174,22 +177,55 @@ function unreachableHtml(s: PlugStatus | null): string {
     : `<div class="notice notice-info">Smart plugs are not reachable, so readings and switches are unavailable. Start the site with <code>./run.sh</code>.</div>`;
 }
 
-/** A DSL Lab device: always one plug, so no split toggle. */
+/** An area device: always one plug, so no split toggle. A power-chain link
+ * also shows what feeds it. */
 function deviceHtml(s: PlugStatus | null, deviceId: string): string {
-  const d = dslStates(s).find((x) => x.device.id === deviceId);
+  const d = allAreaStates(s).find((x) => x.device.id === deviceId);
   if (!d) return emptyHtml();
   return `
     <div class="station-panel-head status-${d.status}">
       <span class="station-legend-swatch status-${d.status}" aria-hidden="true"></span>
       <div class="station-panel-title">
         <strong>${esc(d.device.label)}</strong>
-        <span>DSL Lab · ${esc(d.detail)}</span>
+        <span>${esc(d.area.label)} · ${esc(d.detail)}</span>
       </div>
       <span class="station-panel-power">${formatWatts(d.powerW)}</span>
       <button class="link-btn" data-action="close" title="Close this device">Close</button>
     </div>
     ${unreachableHtml(s)}
+    ${d.chain ? chainHtml(s, deviceId) : ""}
     <div class="plug-cards">${plugCard(s, d, d.device.label, null)}</div>`;
+}
+
+const CHAIN_PATH: Record<string, string[]> = {
+  vlc_mains: ["vlc_mains"],
+  vlc_ups: ["vlc_mains", "vlc_ups"],
+  vlc_pc: ["vlc_mains", "vlc_ups", "vlc_pc"],
+  vlc_monitor: ["vlc_mains", "vlc_ups", "vlc_monitor"],
+};
+const SUPPLY_WORDS = { mains: "Mains", battery: "UPS battery", none: "No power", unknown: "Unknown" };
+
+/** The links from the mains socket to this device, each with its state. */
+function chainHtml(s: PlugStatus | null, deviceId: string): string {
+  const chain = s?.power_chain;
+  const path = CHAIN_PATH[deviceId];
+  if (!chain || !path) return "";
+  const states = new Map<string, AreaDeviceState>(allAreaStates(s).map((x) => [x.device.id, x]));
+  const node = chain.nodes[deviceId];
+  return `
+    <div class="power-path" aria-label="Power chain">
+      <div class="station-legend-title">Power chain · ${esc(SUPPLY_WORDS[node.supply])}</div>
+      <ol>
+        ${path.map((id) => {
+          const n = chain.nodes[id];
+          return `<li class="power-path-step supply-${n.supply}${id === deviceId ? " current" : ""}">
+            <span class="power-path-dot" aria-hidden="true"></span>
+            <strong>${esc(states.get(id)?.device.label ?? id)}</strong>
+            <span class="muted">${esc(n.summary)}</span>
+          </li>`;
+        }).join("")}
+      </ol>
+    </div>`;
 }
 
 function stationHtml(s: PlugStatus | null, stationId: string): string {

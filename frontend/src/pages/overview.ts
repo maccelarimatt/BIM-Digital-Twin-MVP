@@ -30,7 +30,7 @@ import {
   stationStates,
   type StationState,
 } from "../data/workstations";
-import { latestPlugs, onPlugs, type PlugStatus } from "../plugsClient";
+import { latestPlugs, onPlugs, type PlugStatus, type PowerChain } from "../plugsClient";
 import { statusColour } from "../statusSettings";
 import {
   type Telemetry,
@@ -302,11 +302,31 @@ export function mountOverviewPage(root: HTMLElement): void {
     refreshKpis(root);
     refreshPowerChart(root);
     refreshHardwareList(root);
+    refreshVlcSummary(root, latestVlc());
   });
   onVlc((s) => {
     refreshVlcSummary(root, s);
     refreshHardwareList(root);
   });
+}
+
+/** The VLC room's mains -> UPS -> PC/monitor chain (pysim/power_chain.py). */
+function roomPowerKpi(plugs: PlugStatus | null): Kpi {
+  const chain = plugs?.power_chain;
+  const base = { key: "vlc-power", label: "Room power" };
+  if (!chain || chain.mode === "unmonitored") {
+    return { ...base, value: NO_VALUE, status: "normal", sub: "Mains, UPS, PC and monitor plugs not allocated" };
+  }
+  const by: Record<PowerChain["mode"], [string, KpiStatus, string]> = {
+    mains: ["Mains", "normal", "UPS on mains, PC and monitor powered"],
+    battery: ["Battery", "warning", "Mains lost: the UPS is powering the PC and monitor"],
+    ups_lost: ["UPS out", "critical", "UPS output lost: PC and monitor have no power"],
+    blackout: ["No power", "critical", "No mains and no UPS output"],
+    unknown: ["Partial", "normal", "Some links have no plug"],
+    unmonitored: [NO_VALUE, "normal", ""],
+  };
+  const [value, status, sub] = by[chain.mode];
+  return { ...base, value, status, sub };
 }
 
 function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
@@ -343,6 +363,7 @@ function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
       value: v?.position ?? NO_VALUE, status: "normal",
       sub: v?.position ? "Live prediction" : "Live prediction is off",
     },
+    roomPowerKpi(latestPlugs()),
   ];
   root.querySelector<HTMLElement>("#vlc-summary-kpis")!.innerHTML = kpis.map((k) => `
     <article class="kpi-card kpi-${k.status}">

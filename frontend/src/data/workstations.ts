@@ -9,7 +9,7 @@
  * has no data and is shown as such -- nothing here is invented.
  */
 
-import type { Plug, PlugStatus } from "../plugsClient";
+import type { Plug, PlugStatus, PowerNode } from "../plugsClient";
 import { statusSettings, type WorkstationStatus } from "../statusSettings";
 
 export type { WorkstationStatus };
@@ -61,23 +61,56 @@ export type Component = (typeof COMPONENTS)[number];
 export const DSL_DEVICES = [
   { id: "dsl_monitor_1", label: "Monitor 1" },
   { id: "dsl_monitor_2", label: "Monitor 2" },
-  { id: "dsl_vlc_lights", label: "VLC room lights" },
   { id: "dsl_oscilloscope", label: "Oscilloscope" },
 ] as const;
 
+/**
+ * The VLC room's electrical components (see vlcRoomDesk.ts), one plug
+ * target each; the ids match pysim/plugs.py VLC_ROOM_DEVICES. The mains
+ * socket outside the room feeds the UPS, which feeds the PC and the
+ * monitor (pysim/power_chain.py). Both ceiling light fittings are one
+ * component on one plug; it keeps the id it had in the DSL Lab so its
+ * plug allocation carries over.
+ */
+export const VLC_ROOM_DEVICES = [
+  { id: "vlc_mains", label: "Mains supply" },
+  { id: "vlc_ups", label: "UPS" },
+  { id: "vlc_pc", label: "PC" },
+  { id: "vlc_monitor", label: "Monitor" },
+  { id: "dsl_vlc_lights", label: "Room lights" },
+] as const;
+
+/** Work areas whose devices have plugs of their own, outside the stations. */
+export const AREAS = [
+  { id: "dsl", label: "DSL Lab", devices: DSL_DEVICES },
+  { id: "vlc", label: "VLC Room", devices: VLC_ROOM_DEVICES },
+] as const;
+
 export type DslDeviceId = (typeof DSL_DEVICES)[number]["id"];
-export type DslDevice = (typeof DSL_DEVICES)[number];
+export type VlcRoomDeviceId = (typeof VLC_ROOM_DEVICES)[number]["id"];
+export type AreaId = (typeof AREAS)[number]["id"];
+export type AreaDeviceId = DslDeviceId | VlcRoomDeviceId;
+export interface AreaDevice {
+  id: AreaDeviceId;
+  label: string;
+}
+export type Area = (typeof AREAS)[number];
+
+/** The area a device id belongs to, or undefined for any other target. */
+export function areaOf(target: string): Area | undefined {
+  return AREAS.find((a) => a.devices.some((d) => d.id === target));
+}
 
 /** Allocation target: "workstation_NN", "workstation_NN:<component>" or
- * a DSL Lab device id. */
+ * an area device id. */
 export function targetId(stationId: string, component?: ComponentId): string {
   return component ? `${stationId}:${component}` : stationId;
 }
 
 /** "Station 01", "Station 01 · Oscilloscope" or "DSL Lab · Monitor 1". */
 export function targetLabel(target: string): string {
-  const dsl = DSL_DEVICES.find((d) => d.id === target);
-  if (dsl) return `DSL Lab · ${dsl.label}`;
+  const area = areaOf(target);
+  if (area) return `${area.label} · ${area.devices.find((d) => d.id === target)!.label}`;
   const [stationId, componentId] = target.split(":");
   const station = WORKSTATIONS.find((ws) => ws.id === stationId)?.label ?? stationId;
   const component = COMPONENTS.find((c) => c.id === componentId);
@@ -103,8 +136,11 @@ export interface ComponentState extends PlugState {
   component: Component;
 }
 
-export interface DslDeviceState extends PlugState {
-  device: DslDevice;
+export interface AreaDeviceState extends PlugState {
+  device: AreaDevice;
+  area: Area;
+  /** The device's link in the VLC room's power chain, if it is one. */
+  chain: PowerNode | null;
 }
 
 export interface StationState extends PlugState {
@@ -187,10 +223,23 @@ export function stationStates(s: PlugStatus | null): StationState[] {
   });
 }
 
-/** One entry per DSL Lab device, in DSL_DEVICES order. */
-export function dslStates(s: PlugStatus | null): DslDeviceState[] {
+/** One entry per device of an area, in its catalogue order. A power-chain
+ * link (pysim/power_chain.py) describes its state by its supply instead,
+ * e.g. "On UPS battery" or "No power from the UPS". */
+export function areaStates(s: PlugStatus | null, areaId: AreaId): AreaDeviceState[] {
   const stateOf = targetStates(s);
-  return DSL_DEVICES.map((device) => ({ ...stateOf(device.id), device }));
+  const area = AREAS.find((a) => a.id === areaId)!;
+  return area.devices.map((device) => {
+    const state = stateOf(device.id);
+    const chain = s?.power_chain?.nodes[device.id] ?? null;
+    const detail = chain && state.topic ? chain.summary : state.detail;
+    return { ...state, detail, device, area, chain };
+  });
+}
+
+/** Every area device, DSL Lab first. */
+export function allAreaStates(s: PlugStatus | null): AreaDeviceState[] {
+  return AREAS.flatMap((a) => areaStates(s, a.id));
 }
 
 export function formatWatts(watts: number | null): string {

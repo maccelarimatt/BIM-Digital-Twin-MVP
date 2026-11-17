@@ -77,21 +77,78 @@ The electronics-lab Digital Twin also shows the VLC room's structure
 north-east pocket, against the pocket's southern wall (south is the
 turnstile side, +Z in the IFC). Its two solid walls meet at the pocket's
 south-east corner, so the team's compass is turned 90 degrees from the
-lab's (their north faces the lab's east). Only the room is shown: tarps,
-columns, ladder and extinguisher, with no ceiling, light fittings, sensing
-LEDs, ESPs or photodiodes. The lab's own walls stand in for the room's two
+lab's (their north faces the lab's east). The room is shown with its
+tarps, columns, ladder, extinguisher and desk equipment (below), with no
+ceiling, light fittings, sensing LEDs, ESPs or photodiodes. The lab's own walls stand in for the room's two
 solid walls. West of the room, along the same wall, are the work area's
 two tables in an L with an oscilloscope on the one nearer the room, and
 against the room's west tarp a desk with two monitors (positions and sizes
 estimated from a photo).
 
 This work area is the DSL Lab. Its "DSL Lab" label in the 3D view opens,
-like a table, one label per device: Monitor 1 (north), Monitor 2, the VLC
-room lights (as one device) and the oscilloscope (`frontend/src/dslLayer.ts`).
-Each device takes its own smart plug and shows that plug's state and power.
-Clicking a device opens it in the sidebar's station panel, as for a station,
-to pick its plug or switch it; the plug can also be chosen under "DSL Lab"
-in the Station column on the Smart Plugs page.
+like a table, one label per device: Monitor 1 (north), Monitor 2 and the
+oscilloscope (`frontend/src/areaLayer.ts`). Each device takes its own smart
+plug and shows that plug's state and power. Clicking a device opens it in
+the sidebar's station panel, as for a station, to pick its plug or switch
+it; the plug can also be chosen under "DSL Lab" in the Station column on
+the Smart Plugs page.
+
+### VLC room desk and power chain
+
+Inside the room stand a trapezoid desk with a monitor, keyboard and mouse,
+a PC tower under its south end (left of the chair), a UPS under its north
+end (right of the chair) and an office chair on its east side
+(`frontend/src/vlcRoomDesk.ts`). Their positions and sizes are estimated from
+a photo of the room, by fitting a camera model to its columns,
+extinguisher and corner, not measured; the constants at the top of that
+file move them. They appear in the Digital Twin's VLC room and in **Room in
+3D**.
+
+The room's electrical components form the "VLC Room" area, with its own
+label in the Digital Twin, and options under "VLC Room" in every Station picker:
+
+| Component | Smart plug sits | Feeds |
+| --- | --- | --- |
+| Mains supply | in the wall socket outside the room's north wall, west of the extinguisher | the UPS |
+| UPS | on the UPS's output | the PC's and monitor's plugs |
+| PC | between the UPS and the PC | the PC |
+| Monitor | between the UPS and the monitor | the monitor |
+| Room lights | on the lights' supply | both ceiling fittings, as one component |
+
+The room lights kept the id they had in the DSL Lab (`dsl_vlc_lights`), so
+an existing allocation carries over. In Room in 3D both fittings light up
+while their plug is on, and stay visible when the ceiling slab is hidden.
+
+A Tasmota plug is powered from the socket it sits in, so one that keeps
+reporting proves power reaches it, and one that loses power drops off the
+broker (its last will, about 45 s later). `pysim/power_chain.py` reads the
+four plugs along mains → UPS → PC and monitor:
+
+- **Mains lost** (mains plug offline) while the UPS's, PC's or monitor's
+  plug still reports: the UPS is **on battery**. Amber alert.
+- **Mains switched off** at its plug: the same, from the switch. Amber.
+- **UPS output lost** (UPS plug offline, PC and monitor plugs offline too)
+  while the mains is on: the PC and monitor have no power. Red alert.
+- **No power**: mains lost and the UPS not supplying (battery flat). Red.
+- A PC, monitor or UPS plug that stops reporting while power evidently
+  reaches it (the link before it is on, or the links after it still
+  report) is shown as that plug dropping out, not as a power failure.
+
+A mains plug that loses Wi-Fi looks the same as a mains failure; the
+alert says so. The state rides along with `GET /api/plugs` as
+`power_chain` (each link's supply, `mains`, `battery`, `none` or `unknown`,
+plus the alerts with the time each was first seen), and every alert is
+logged as it starts and clears. While a red or amber alert is active, a
+banner under the navigation on every page says what happened and since
+when, with a link to the room; **Dismiss** hides it on that screen until
+the alerts change. Room in 3D colours the cables by supply (green mains,
+amber battery, red none, grey not monitored), lights the PC's and UPS's
+status lights and the monitor's screen accordingly, and lists the chain in
+its sidebar; clicking a component's label opens it there with the links
+that feed it. The Overview's VLC Room card has a **Room power** figure, and
+the assistant's snapshot includes the chain and any alerts. The banner is
+in-page only: the hotspot serves plain HTTP, where browsers do not allow
+system notifications.
 
 The pocket's eastern wall was moved 3.74 m east in `model/electronicslab.ifc`
 (with the north wall, the pocket's south wall and the floor slab extended to

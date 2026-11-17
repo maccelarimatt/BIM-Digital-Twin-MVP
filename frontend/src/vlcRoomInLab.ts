@@ -15,13 +15,16 @@
  * room's light fittings) is left out so the lab reads from above like the
  * rest of the model, its floor because the lab already has one, and its two
  * solid wall panels because the lab's own walls stand in the same place.
- * Tarps, columns, ladder and extinguisher remain.
+ * Tarps, columns, ladder and extinguisher remain, with the room's desk and
+ * its electrical components (vlcRoomDesk.ts): the mains socket outside the
+ * north wall, the UPS, the PC and the monitor, whose labels, with the room
+ * lights', form the "VLC Room" area.
  *
  * West of the room, along the same wall, is the work area's L of two tables
  * (an oscilloscope on the one nearer the room), and against the room's west
  * tarp the desk with two monitors (from a photo; positions and sizes are
- * estimates, not measurements). Together they are the DSL Lab, whose
- * devices get labels of their own (dslLayer.ts) at the anchors returned
+ * estimates, not measurements). Together they are the DSL Lab. Both areas'
+ * devices get labels of their own (areaLayer.ts) at the anchors returned
  * here.
  */
 
@@ -29,8 +32,10 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type * as FRAGS from "@thatopen/fragments";
 
-import type { DslDeviceId } from "./data/workstations";
+import type { AreaId } from "./data/workstations";
 import { ROOM, ROOM_MODEL } from "./data/vlcRoom";
+import type { PlugStatus } from "./plugsClient";
+import { buildRoomDesk } from "./vlcRoomDesk";
 
 /** Lab IFC coordinates (metres, y up) of the pocket's south-east corner,
  * at the inner faces of the two walls. */
@@ -66,31 +71,51 @@ const TABLE_HEIGHT = 0.75;
  * the monitor desk, lab IFC coordinates. */
 const DSL_LABEL_AT = new THREE.Vector3(11.6, 1.7, -3.0);
 
-/** World positions for the DSL Lab labels: the area's own label, and a
- * point just above each device. */
-export interface DslAnchors {
+/** Where the "VLC Room" label stands, in the room frame: over the open
+ * floor in the room's south-west, clear of the desk's labels. */
+const VLC_LABEL_AT = new THREE.Vector3(0.6, 1.9, -1.3);
+
+/** World positions for an area's labels: the area's own label, and a
+ * point by each device. */
+export interface AreaAnchors {
   label: THREE.Vector3;
-  devices: Record<DslDeviceId, THREE.Vector3>;
-  /** World bounds of the work area and room, for zooming onto it. */
+  devices: Record<string, THREE.Vector3>;
+  /** World bounds of the area, for zooming onto it. */
   box: THREE.Box3;
+}
+
+export interface VlcAreaInLab {
+  anchors: Record<AreaId, AreaAnchors>;
+  /** Follow the room's plugs and power chain (cables, screen, lights). */
+  update(s: PlugStatus | null): void;
 }
 
 export async function addVlcRoomToLab(
   scene: THREE.Object3D,
   model: FRAGS.FragmentsModel,
-): Promise<DslAnchors> {
+): Promise<VlcAreaInLab> {
   const area = new THREE.Group();
   area.name = "vlc-area";
 
+  const placed = roomPlacement();
+  area.add(placed);
   const room = await loadRoom();
-  if (room) area.add(room);
+  if (room) placed.add(room);
+  // The room frame of data/vlcRoom.ts is the raw model turned half a turn.
+  const roomFrame = new THREE.Group();
+  roomFrame.rotation.y = Math.PI;
+  placed.add(roomFrame);
+  const desk = buildRoomDesk();
+  roomFrame.add(desk.group);
   const monitors: THREE.Object3D[] = [];
+  const tables: THREE.Object3D[] = [];
   let oscilloscope: THREE.Object3D | null = null;
   for (const table of TABLES) {
     const group = workTable(table.x, table.z);
     if (table.monitors) monitors.push(...addMonitors(group, table.z[1] - table.z[0]));
     if (table.oscilloscope) oscilloscope = addOscilloscope(group, table.x[1] - table.x[0], table.z[1] - table.z[0]);
     area.add(group);
+    tables.push(group);
   }
 
   // Anchors in IFC coordinates, taken while the area is still at the origin.
@@ -99,17 +124,29 @@ export async function addVlcRoomToLab(
     const box = new THREE.Box3().setFromObject(object);
     return new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y + 0.05, (box.min.z + box.max.z) / 2);
   };
-  const anchors: DslAnchors = {
-    label: DSL_LABEL_AT.clone(),
-    devices: {
-      dsl_monitor_1: above(monitors[0]),
-      dsl_monitor_2: above(monitors[1]),
-      // The room's lights are in its ceiling, which is not drawn: the label
-      // stands at ceiling height over the room's centre.
-      dsl_vlc_lights: new THREE.Vector3(LAB_CORNER.x - ROOM.depth / 2, ROOM.height, LAB_CORNER.z - ROOM.width / 2),
-      dsl_oscilloscope: above(oscilloscope!),
+  const inLab = (p: THREE.Vector3) => roomFrame.localToWorld(p.clone());
+  const dslBox = new THREE.Box3();
+  for (const object of tables) dslBox.expandByObject(object);
+  const roomBox = new THREE.Box3(inLab(new THREE.Vector3(-ROOM.width / 2, 0, -ROOM.depth / 2)),
+                                 inLab(new THREE.Vector3(-ROOM.width / 2, 0, -ROOM.depth / 2)))
+    .expandByPoint(inLab(new THREE.Vector3(ROOM.width / 2, ROOM.height, ROOM.depth / 2)));
+  const anchors: Record<AreaId, AreaAnchors> = {
+    dsl: {
+      label: DSL_LABEL_AT.clone(),
+      devices: {
+        dsl_monitor_1: above(monitors[0]),
+        dsl_monitor_2: above(monitors[1]),
+        dsl_oscilloscope: above(oscilloscope!),
+      },
+      box: dslBox,
     },
-    box: new THREE.Box3().setFromObject(area),
+    vlc: {
+      label: inLab(VLC_LABEL_AT),
+      // The lights' label stands where the north fitting is: the room's
+      // ceiling is not drawn in the lab.
+      devices: Object.fromEntries(Object.entries(desk.anchors).map(([id, p]) => [id, inLab(p)])),
+      box: roomBox,
+    },
   };
 
   // Follow the fragments loader if it moved the lab away from its IFC
@@ -122,10 +159,26 @@ export async function addVlcRoomToLab(
   }
 
   scene.add(area);
-  anchors.label.add(area.position);
-  for (const point of Object.values(anchors.devices)) point.add(area.position);
-  anchors.box.translate(area.position);
-  return anchors;
+  for (const a of Object.values(anchors)) {
+    a.label.add(area.position);
+    for (const point of Object.values(a.devices)) point.add(area.position);
+    a.box.translate(area.position);
+  }
+  return { anchors, update: desk.update };
+}
+
+/** The group that turns the raw room model onto the lab's pocket. In the
+ * raw model the team's north-east wall corner is at (+width/2, -depth/2);
+ * after the turn it is (+depth/2, +width/2) from the room centre. Put that
+ * corner on the lab's pocket corner. */
+function roomPlacement(): THREE.Group {
+  const corner = new THREE.Vector3(ROOM.width / 2, 0, -ROOM.depth / 2)
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), ROTATION_Y);
+  const placed = new THREE.Group();
+  placed.name = "vlc-room";
+  placed.rotation.y = ROTATION_Y;
+  placed.position.set(LAB_CORNER.x - corner.x, 0, LAB_CORNER.z - corner.z);
+  return placed;
 }
 
 async function loadRoom(): Promise<THREE.Object3D | null> {
@@ -145,18 +198,7 @@ async function loadRoom(): Promise<THREE.Object3D | null> {
     }
   });
   for (const child of hidden) child.removeFromParent();
-
-  // In the raw model the team's north-east wall corner is at
-  // (+width/2, -depth/2); after the turn it is (+depth/2, +width/2) from
-  // the room centre. Put that corner on the lab's pocket corner.
-  const corner = new THREE.Vector3(ROOM.width / 2, 0, -ROOM.depth / 2)
-    .applyAxisAngle(new THREE.Vector3(0, 1, 0), ROTATION_Y);
-  const placed = new THREE.Group();
-  placed.name = "vlc-room";
-  placed.rotation.y = ROTATION_Y;
-  placed.position.set(LAB_CORNER.x - corner.x, 0, LAB_CORNER.z - corner.z);
-  placed.add(room);
-  return placed;
+  return room;
 }
 
 const TOP = new THREE.MeshStandardMaterial({ color: 0xd8c7a3, roughness: 0.8 });

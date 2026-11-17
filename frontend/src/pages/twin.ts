@@ -8,12 +8,13 @@
  * allocated to each station (or to each of its four instruments when the
  * station is split); unallocated stations are grey. Clicking a station
  * opens it in the sidebar's station panel, which shows its readings and
- * switches its plugs. The "DSL Lab" label by the VLC room opens the labels
- * of that work area's devices, each on a plug of its own (dslLayer.ts);
- * clicking one opens it in the same panel.
+ * switches its plugs. The "DSL Lab" label by the VLC room, and the "VLC
+ * Room" label in it, open the labels of that area's devices, each on a plug
+ * of its own (areaLayer.ts); clicking one opens it in the same panel. The
+ * room's desk equipment and power cables follow its power chain.
  *
  * The "Labels" dropdown in the top-right corner of the 3D view limits the
- * labels to stations and DSL Lab devices in chosen states (remembered per
+ * labels to stations and area devices in chosen states (remembered per
  * browser), and the
  * sidebar's "Power status" legend edits the shared in-use threshold and
  * colours (statusSettings.ts).
@@ -29,11 +30,12 @@ import * as THREE from "three";
 import {
   COMPONENTS,
   STATION_COUNT,
-  dslStates,
+  AREAS,
+  allAreaStates,
   stationStates,
   type WorkstationStatus,
 } from "../data/workstations";
-import { mountDslLayer, type DslLayer } from "../dslLayer";
+import { mountAreaLayer, type AreaLayer } from "../areaLayer";
 import { onPlugs, saveStatusSettings } from "../plugsClient";
 import { applyArchitecturalStyling } from "../sceneMaterials";
 import {
@@ -175,13 +177,13 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   `;
 
   let layer: StationLayer | null = null;
-  let dsl: DslLayer | null = null;
-  // A station or DSL Lab device id; each layer highlights it if it is
-  // one of its own and clears its highlight otherwise.
+  let areas: AreaLayer[] = [];
+  // A station or area device id; each layer highlights it if it is one of
+  // its own and clears its highlight otherwise.
   let selected: string | null = null;
   const highlight = (id: string | null) => {
     layer?.select(id);
-    dsl?.select(id);
+    for (const area of areas) area.select(id);
   };
   const panel = mountStationPanel(
     root.querySelector<HTMLElement>("#twin-station")!,
@@ -201,7 +203,7 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
     root.querySelector<HTMLElement>(".label-filter")!,
     (filter) => {
       layer?.setFilter(filter);
-      dsl?.setFilter(filter);
+      for (const area of areas) area.setFilter(filter);
     },
   );
 
@@ -224,7 +226,7 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   onPlugs((s) => {
     const states = stationStates(s);
     allocated.textContent = `${states.filter((st) => st.plugCount > 0).length} of ${STATION_COUNT}`;
-    filterBox.count([...states.map(stationPlugStatuses), ...dslStates(s).map((d) => [d.status])]);
+    filterBox.count([...states.map(stationPlugStatuses), ...allAreaStates(s).map((d) => [d.status])]);
     legend.refresh();
   });
 
@@ -236,15 +238,17 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   if (loaded) {
     const fragments = handles.components.get(OBC.FragmentsManager);
     await applyArchitecturalStyling(loaded.model, fragments.core);
-    // The VLC room in the north-east pocket (room only, no sensing
-    // hardware), and the DSL Lab work area's device labels beside it.
+    // The VLC room in the north-east pocket (room and desk, no sensing
+    // hardware), and the device labels of it and the DSL Lab beside it.
     const zoom = zoomToTableOnPhones(handles.world.camera.controls);
-    const dslAnchors = await addVlcRoomToLab(handles.scene, loaded.model);
-    dsl = mountDslLayer(
+    const vlcArea = await addVlcRoomToLab(handles.scene, loaded.model);
+    onPlugs(vlcArea.update);
+    areas = AREAS.map((area) => mountAreaLayer(
       { overlayGroup: handles.overlayGroup, onOpen: zoom, onSelect: selectFromModel },
-      dslAnchors,
-    );
-    dsl.setFilter(filterBox.filter());
+      area.id,
+      vlcArea.anchors[area.id],
+    ));
+    for (const area of areas) area.setFilter(filterBox.filter());
     // Attach table summaries and IFC-positioned workstation labels after
     // the model geometry is styled.
     layer = await mountStationLayer(
@@ -461,7 +465,7 @@ function mountLabelFilter(
 
   return {
     filter,
-    /** Stations and DSL Lab devices with a plug in each state (a split
+    /** Stations and area devices with a plug in each state (a split
      * station counts once per state its instrument plugs are in). */
     count(stations) {
       const n = (pred: (statuses: WorkstationStatus[]) => boolean) =>

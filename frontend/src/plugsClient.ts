@@ -5,7 +5,8 @@
  * page that needs it: the plugs page, the station overlays and station
  * panel on the twin, the assets table and the overview. A failed poll keeps the last good
  * data and marks it stale rather than blanking every page. Each poll also
- * carries the shared status threshold and colours (statusSettings.ts).
+ * carries the shared status threshold and colours (statusSettings.ts) and
+ * the VLC room's power chain with its alerts (powerAlerts.ts).
  */
 
 import { applyStatusSettings, type StatusSettings } from "./statusSettings";
@@ -46,6 +47,35 @@ export interface PlugStatus {
   split: string[];
   /** Shared status threshold and colours; absent from older servers. */
   status_settings?: StatusSettings;
+  /** The VLC room's mains -> UPS -> PC/monitor chain (pysim/power_chain.py);
+   * absent from older servers. */
+  power_chain?: PowerChain;
+}
+
+/** What reaches a device: mains, the UPS battery, nothing, or not known. */
+export type PowerSupply = "mains" | "battery" | "none" | "unknown";
+
+export interface PowerNode {
+  plug: "none" | "offline" | "on" | "off";
+  supply: PowerSupply;
+  /** Whether this link passes power on to what it feeds (null: unknown). */
+  output: boolean | null;
+  summary: string;
+}
+
+export interface PowerAlert {
+  key: string;
+  level: "critical" | "warning" | "info";
+  text: string;
+  /** ISO time the Pi first saw it. */
+  since: string;
+}
+
+export interface PowerChain {
+  nodes: Record<string, PowerNode>;
+  alerts: PowerAlert[];
+  mode: "unmonitored" | "mains" | "battery" | "ups_lost" | "blackout" | "unknown";
+  ups_supply: PowerSupply;
 }
 
 const POLL_MS = 2000;
