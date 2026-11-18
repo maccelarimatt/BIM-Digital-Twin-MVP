@@ -76,7 +76,7 @@ AREA_LABELS = {
     "dsl_monitor_1": "DSL Lab monitor 1",
     "dsl_monitor_2": "DSL Lab monitor 2",
     "dsl_oscilloscope": "DSL Lab oscilloscope",
-    "vlc_mains": "VLC room mains supply",
+    "vlc_mains": "VLC room main power socket",
     "vlc_ups": "VLC room UPS",
     "vlc_pc": "VLC room PC",
     "vlc_monitor": "VLC room monitor",
@@ -357,7 +357,7 @@ Pages (tabs along the top):
   the in-use threshold and colours for every screen. The "DSL Lab" label in
   the north-east pocket, by the VLC room, opens its devices: two monitors
   and an oscilloscope, each on its own plug. The "VLC Room" label opens the
-  room's electrical components: the mains supply (a floor socket just
+  room's electrical components: the main power socket (a floor socket just
   outside the room's west tarp), the UPS it feeds, the PC and monitor the
   UPS feeds, and the room lights (one component). Click a
   device (or choose it under "DSL Lab" or "VLC Room" in the sidebar's

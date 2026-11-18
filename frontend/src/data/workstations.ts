@@ -73,7 +73,7 @@ export const DSL_DEVICES = [
  * plug allocation carries over.
  */
 export const VLC_ROOM_DEVICES = [
-  { id: "vlc_mains", label: "Mains supply" },
+  { id: "vlc_mains", label: "Main power socket" },
   { id: "vlc_ups", label: "UPS" },
   { id: "vlc_pc", label: "PC" },
   { id: "vlc_monitor", label: "Monitor" },

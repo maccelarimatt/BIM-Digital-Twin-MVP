@@ -110,7 +110,7 @@ label in the Digital Twin, and options under "VLC Room" in every Station picker:
 
 | Component | Smart plug sits | Feeds |
 | --- | --- | --- |
-| Mains supply | in the floor socket just outside the room's west tarp, behind the desk | the UPS |
+| Main power socket | in the floor socket just outside the room's west tarp, behind the desk | the UPS |
 | UPS | on the UPS's output | the PC's and monitor's plugs |
 | PC | between the UPS and the PC | the PC |
 | Monitor | between the UPS and the monitor | the monitor |
@@ -119,8 +119,8 @@ label in the Digital Twin, and options under "VLC Room" in every Station picker:
 The room lights kept the id they had in the DSL Lab (`dsl_vlc_lights`), so
 an existing allocation carries over. In Room in 3D the mains cable runs from
 the floor socket under the west tarp to the UPS. A ring on the floor around
-the socket, and a post up to the Mains supply label (with a note under it),
-mark where the room's power comes in.
+the socket, and a post up to its "Main power socket" label, mark where the
+room's power comes in.
 The team's room model also has a stepladder and two ceiling light panels
 that are not in the room; `ROOM_MODEL.absent` in
 `frontend/src/data/vlcRoom.ts` leaves them out wherever the model is shown.

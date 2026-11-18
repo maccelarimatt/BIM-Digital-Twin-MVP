@@ -7,8 +7,8 @@
  * monitor. The mains supply comes in from a floor socket just outside the
  * room's west tarp, behind the desk: its cable runs under the tarp and
  * across the floor to the UPS, and power cables run from the UPS to the PC
- * and the monitor. A ring on the floor and a post up to the mains supply's
- * label mark the socket.
+ * and the monitor. A ring on the floor and a post up to the main power
+ * socket's label mark the socket.
  *
  * Everything is built in the room frame of data/vlcRoom.ts (metres; east
  * is -X, north +Z, up +Y, origin at the floor centre), so the same group
@@ -38,7 +38,7 @@ const CHAIR = { x: -0.97, z: -0.05 };
 /** The floor socket the mains plug sits in: on the floor just outside the
  * west tarp (which hangs at x = 1.91 to 2.06), level with the UPS. */
 const MAINS_SOCKET = { x: 2.3, z: UPS.z + 0.04 };
-/** The mains supply's label stands on a thin post this high over the
+/** The main power socket's label stands on a thin post this high over the
  * socket, clear of the tarp (2.33 m) so it can be seen from inside. */
 const MAINS_PIN_HEIGHT = 2.6;
 /** Near the ceiling over the north half of the room, where the lights'
@@ -309,7 +309,7 @@ function buildChair(group: THREE.Group, box: Box, add: Add): void {
 
 /** The floor socket behind the west tarp, its lid open, with the smart
  * plug standing in it, and a ring on the floor around it that takes the
- * mains cable's colour, with a post up to the mains supply's label. Returns the plug's light (blue on, red switched
+ * mains cable's colour, with a post up to the main power socket's label. Returns the plug's light (blue on, red switched
  * off, dark not reporting) and the ring's material. */
 function buildSocket(group: THREE.Group, box: Box, add: Add):
     { led: THREE.MeshStandardMaterial; ring: THREE.MeshStandardMaterial } {

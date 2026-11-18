@@ -292,18 +292,6 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles): Devices {
     handles.overlayGroup.add(object);
     markers.set(id, { element, object });
   }
-  // Just under the mains supply's label: where the room's power comes in.
-  // CSS2D centres its element on the anchor, so a padded wrapper sets the
-  // note below the label on screen whatever the view.
-  const note = document.createElement("div");
-  note.className = "vlc-label vlc-label-feed";
-  note.textContent = "Mains power comes in here · floor socket behind the west tarp";
-  const noteHolder = document.createElement("div");
-  noteHolder.className = "vlc-feed-holder";
-  noteHolder.append(note);
-  const feed = new CSS2DObject(noteHolder);
-  feed.position.copy(desk.anchors.vlc_mains);
-  handles.overlayGroup.add(feed);
   const highlight = () => {
     for (const [id, m] of markers) m.element.classList.toggle("selected", id === selected);
   };
@@ -330,7 +318,6 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles): Devices {
   return {
     setLabels(on) {
       for (const m of markers.values()) m.object.visible = on;
-      feed.visible = on;
     },
   };
 }
@@ -358,7 +345,7 @@ function renderPower(root: HTMLElement, s: PlugStatus | null): void {
   mode.className = `room-power-mode supply-${supply}`;
   mode.textContent = text;
   detail.textContent = chain.mode === "unmonitored"
-    ? "Allocate plugs to the mains supply, UPS, PC and monitor (click their labels) to follow the room's power."
+    ? "Allocate plugs to the main power socket, UPS, PC and monitor (click their labels) to follow the room's power."
     : chain.alerts.map((a) => a.text).join(" ") || "Every monitored link has power.";
 }
 

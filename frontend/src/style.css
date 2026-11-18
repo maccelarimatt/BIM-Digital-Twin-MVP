@@ -1831,8 +1831,6 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .vlc-tracking .info-row, #room-compare .info-row { padding: 4px 0; font-size: 13px; }
 .vlc-tracking-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .vlc-label-camera { border-color: #f97316; font-weight: 600; }
-.vlc-label-feed { border-color: #22c55e; font-size: 10px; }
-.vlc-feed-holder { padding-top: 48px; pointer-events: none; }
 .vlc-tracking .info-row, #room-compare .info-row { gap: 12px; }
 #room-compare .info-val, .vlc-tracking .info-val { text-align: right; }
 

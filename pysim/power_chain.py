@@ -43,7 +43,7 @@ MONITOR = "vlc_monitor"
 
 # Each link and what feeds it. Mirrors frontend/src/data/workstations.ts.
 NODES = (
-    {"id": MAINS, "label": "Mains supply", "fed_by": None},
+    {"id": MAINS, "label": "Main power socket", "fed_by": None},
     {"id": UPS, "label": "UPS", "fed_by": MAINS},
     {"id": PC, "label": "PC", "fed_by": UPS},
     {"id": MONITOR, "label": "Monitor", "fed_by": UPS},

@@ -93,12 +93,21 @@ class RoomCamera:
             while not current():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    self._error = ("The ceiling camera is offline." if not any(self._online.values())
-                                   else "The ceiling camera sent no frame.")
+                    self._error = self._why_no_frame()
                     raise CameraError(self._error)
                 self._ready.wait(remaining)
             self._error = None
             return self._frame, self._frame_at
+
+    def _why_no_frame(self) -> str:
+        online = [d for d, up in self._online.items() if up]
+        if not online:
+            return "The ceiling camera is offline."
+        faults = [self._info.get(d, {}).get("camera_error") for d in online]
+        faults = [f for f in faults if f]
+        if faults:
+            return f"The camera Pi is connected, but its camera did not start: {faults[0]}"
+        return "The ceiling camera sent no frame."
 
     def status(self) -> dict:
         with self._ready:
