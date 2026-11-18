@@ -11,14 +11,15 @@
  * is therefore turned 90 degrees from the lab's: their north faces the lab's
  * east, and their east faces the lab's south.
  *
- * Only the room is shown, not its sensing hardware. Its ceiling (with the
- * room's light fittings) is left out so the lab reads from above like the
- * rest of the model, its floor because the lab already has one, and its two
- * solid wall panels because the lab's own walls stand in the same place.
- * Tarps, columns, ladder and extinguisher remain, with the room's desk and
- * its electrical components (vlcRoomDesk.ts): the mains socket outside the
- * north wall, the UPS, the PC and the monitor, whose labels, with the room
- * lights', form the "VLC Room" area.
+ * Only the room is shown, not its sensing hardware. Its ceiling is left out
+ * so the lab reads from above like the rest of the model, its floor because
+ * the lab already has one, its two solid wall panels because the lab's own
+ * walls stand in the same place, and the parts no longer in the room
+ * (ROOM_MODEL.absent: the ladder). Tarps, columns and extinguisher remain,
+ * with the room's desk and its electrical components (vlcRoomDesk.ts): the
+ * floor socket behind the team's west tarp that the mains comes in from,
+ * the UPS, the PC and the monitor, whose labels, with the room lights',
+ * form the "VLC Room" area.
  *
  * West of the room, along the same wall, is the work area's L of two tables
  * (an oscilloscope on the one nearer the room), and against the room's west
@@ -142,8 +143,8 @@ export async function addVlcRoomToLab(
     },
     vlc: {
       label: inLab(VLC_LABEL_AT),
-      // The lights' label stands where the north fitting is: the room's
-      // ceiling is not drawn in the lab.
+      // The lights' label stands near the ceiling: the room's ceiling is
+      // not drawn in the lab.
       devices: Object.fromEntries(Object.entries(desk.anchors).map(([id, p]) => [id, inLab(p)])),
       box: roomBox,
     },
@@ -191,7 +192,9 @@ async function loadRoom(): Promise<THREE.Object3D | null> {
   }
   const hidden: THREE.Object3D[] = [];
   room.traverse((child) => {
-    if (HIDDEN.some((pattern) => pattern.test(child.name))) hidden.push(child);
+    const name = child.name.replace(/_/g, " ");
+    if (HIDDEN.some((pattern) => pattern.test(child.name))
+        || ROOM_MODEL.absent.some((pattern) => pattern.test(name))) hidden.push(child);
     if (child instanceof THREE.Mesh) {
       child.castShadow = true;
       child.receiveShadow = true;

@@ -427,7 +427,7 @@ function installCameraReference(root: HTMLElement): void {
   const btn = root.querySelector<HTMLButtonElement>("#vlc-camera-ref")!;
   const error = root.querySelector<HTMLElement>("#vlc-camera-ref-error")!;
   btn.addEventListener("click", async () => {
-    if (!confirm("Capture the empty-room camera reference?\n\nNobody may be inside the room, and anything that will stay (the box, the ladder) should be in place.")) return;
+    if (!confirm("Capture the empty-room camera reference?\n\nNobody may be inside the room, and anything that will stay (the desk, the chair) should be in place.")) return;
     btn.disabled = true;
     error.hidden = true;
     try {

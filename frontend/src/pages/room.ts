@@ -9,15 +9,15 @@
  *   - the position model's standing marks on the floor
  *   - the light-sensing prediction, when live prediction is running
  *   - the desk with its PC, UPS, monitor, keyboard, mouse and chair, the
- *     mains socket outside the east wall and the cables between them
- *     (vlcRoomDesk.ts), coloured by the room's power chain
- *   - the room's two light fittings as one component on one plug, lit
- *     while it is switched on
+ *     floor socket behind the west tarp that the mains supply comes in from
+ *     and the cables between them (vlcRoomDesk.ts), coloured by the room's
+ *     power chain
  *
- * Each electrical component has a label with its plug's state; clicking it
- * opens the station panel in the sidebar to switch it or pick its plug.
- * The ceiling slab is hidden by default so the room reads from above; the
- * light fittings stay.
+ * Each electrical component, the room lights included, has a label with its
+ * plug's state; clicking it opens the station panel in the sidebar to
+ * switch it or pick its plug. The ceiling slab is hidden by default so the
+ * room reads from above. The model's ladder and its two ceiling light
+ * panels are left out: neither is in the room.
  */
 
 import * as THREE from "three";
@@ -166,9 +166,9 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
 
   const viewerEl = root.querySelector<HTMLElement>("#viewer")!;
   const handles = await bootViewer(viewerEl);
-  const { ceiling, lights } = await loadRoom(handles);
+  const { ceiling } = await loadRoom(handles);
   const overlay = buildOverlay(handles.overlayGroup);
-  const devices = mountDevices(root, handles, lights);
+  const devices = mountDevices(root, handles);
 
   const apply = () => {
     const t = readToggles(root);
@@ -213,27 +213,25 @@ function readToggles(root: HTMLElement): Toggles {
 // Room model
 // ---------------------------------------------------------------------
 
-/** Load the room and frame it; returns the ceiling objects for the toggle
- * and the two light fittings' meshes (one component, lit together). */
-async function loadRoom(handles: ViewerHandles): Promise<{ ceiling: THREE.Object3D[]; lights: THREE.Mesh[] }> {
+/** Load the room and frame it; returns the ceiling objects for the toggle. */
+async function loadRoom(handles: ViewerHandles): Promise<{ ceiling: THREE.Object3D[] }> {
   const ceiling: THREE.Object3D[] = [];
-  const lights: THREE.Mesh[] = [];
   try {
     const gltf = await new GLTFLoader().loadAsync(ROOM_MODEL.url);
     const model = gltf.scene;
     model.scale.set(...ROOM_MODEL.scale);
+    const removed: THREE.Object3D[] = [];
     model.traverse((child) => {
-      // GLTFLoader turns spaces into underscores. The light fittings are
-      // the room lights component, so they stay when the slab is hidden.
+      // GLTFLoader turns spaces into underscores.
       const name = child.name.replace(/_/g, " ");
-      if (/^Ceiling \| (light frame|luminous diffuser)/.test(name)) {
-        if (child instanceof THREE.Mesh) lights.push(child);
-      } else if (name.startsWith("Ceiling")) ceiling.push(child);
+      if (ROOM_MODEL.absent.some((pattern) => pattern.test(name))) removed.push(child);
+      else if (name.startsWith("Ceiling")) ceiling.push(child);
       if (child instanceof THREE.Mesh) {
         child.castShadow = true;
         child.receiveShadow = true;
       }
     });
+    for (const child of removed) child.removeFromParent();
     handles.scene.add(model);
   } catch (err) {
     console.error(`Could not load ${ROOM_MODEL.url}`, err);
@@ -248,7 +246,7 @@ async function loadRoom(handles: ViewerHandles): Promise<{ ceiling: THREE.Object
     new THREE.Vector3(-ROOM.width, -1, -ROOM.depth),
     new THREE.Vector3(ROOM.width, ROOM.height + 2, ROOM.depth),
   ));
-  return { ceiling, lights };
+  return { ceiling };
 }
 
 // ---------------------------------------------------------------------
@@ -259,16 +257,11 @@ interface Devices {
   setLabels(on: boolean): void;
 }
 
-/** The desk and its components, their labels, the lights and the sidebar's
- * power summary and station panel, all following the plugs. */
-function mountDevices(root: HTMLElement, handles: ViewerHandles, lights: THREE.Mesh[]): Devices {
+/** The desk and its components, their labels and the sidebar's power
+ * summary and station panel, all following the plugs. */
+function mountDevices(root: HTMLElement, handles: ViewerHandles): Devices {
   const desk = buildRoomDesk();
   handles.scene.add(desk.group);
-
-  // Both fittings share one material of their own, lit together, so they
-  // read as lit from above as well as below.
-  const lightMat = new THREE.MeshStandardMaterial({ color: 0xf4f4ef, emissive: 0x000000, roughness: 0.4 });
-  for (const mesh of lights) mesh.material = lightMat;
 
   let selected: string | null = null;
   const panel = mountStationPanel(root.querySelector<HTMLElement>("#room-station")!, (id) => {
@@ -299,11 +292,23 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles, lights: THREE.M
     handles.overlayGroup.add(object);
     markers.set(id, { element, object });
   }
+  // Just under the mains supply's label: where the room's power comes in.
+  // CSS2D centres its element on the anchor, so a padded wrapper sets the
+  // note below the label on screen whatever the view.
+  const note = document.createElement("div");
+  note.className = "vlc-label vlc-label-feed";
+  note.textContent = "Mains power comes in here · floor socket behind the west tarp";
+  const noteHolder = document.createElement("div");
+  noteHolder.className = "vlc-feed-holder";
+  noteHolder.append(note);
+  const feed = new CSS2DObject(noteHolder);
+  feed.position.copy(desk.anchors.vlc_mains);
+  handles.overlayGroup.add(feed);
   const highlight = () => {
     for (const [id, m] of markers) m.element.classList.toggle("selected", id === selected);
   };
 
-  const label = (d: AreaDeviceState) => {
+  const setLabel = (d: AreaDeviceState) => {
     const m = markers.get(d.device.id);
     if (!m) return;
     setStatusClass(m.element, d.status);
@@ -317,13 +322,7 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles, lights: THREE.M
 
   const update = (s: PlugStatus | null) => {
     desk.update(s);
-    const states = areaStates(s, "vlc");
-    for (const d of states) label(d);
-    const lightsState = states.find((d) => d.device.id === "dsl_vlc_lights")!;
-    const lit = !!lightsState.plug?.online && lightsState.plug.power !== "OFF";
-    lightMat.emissive.setHex(lit ? 0xfff6dc : 0x000000);
-    lightMat.emissiveIntensity = lit ? 1.1 : 0;
-    lightMat.color.setHex(lightsState.topic && !lit ? 0x8a8a86 : 0xf4f4ef);
+    for (const d of areaStates(s, "vlc")) setLabel(d);
     renderPower(root, s);
   };
   onPlugs(update);
@@ -331,6 +330,7 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles, lights: THREE.M
   return {
     setLabels(on) {
       for (const m of markers.values()) m.object.visible = on;
+      feed.visible = on;
     },
   };
 }

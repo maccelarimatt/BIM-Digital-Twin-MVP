@@ -79,8 +79,8 @@ north-east pocket, against the pocket's southern wall (south is the
 turnstile side, +Z in the IFC). Its two solid walls meet at the pocket's
 south-east corner, so the team's compass is turned 90 degrees from the
 lab's (their north faces the lab's east). The room is shown with its
-tarps, columns, ladder, extinguisher and desk equipment (below), with no
-ceiling, light fittings, ESPs or photodiodes. The lab's own walls stand in for the room's two
+tarps, columns, extinguisher and desk equipment (below), with no
+ceiling, ESPs or photodiodes. The lab's own walls stand in for the room's two
 solid walls. West of the room, along the same wall, are the work area's
 two tables in an L with an oscilloscope on the one nearer the room, and
 against the room's west tarp a desk with two monitors (positions and sizes
@@ -110,15 +110,20 @@ label in the Digital Twin, and options under "VLC Room" in every Station picker:
 
 | Component | Smart plug sits | Feeds |
 | --- | --- | --- |
-| Mains supply | in the wall socket outside the room's east wall, at its north end | the UPS |
+| Mains supply | in the floor socket just outside the room's west tarp, behind the desk | the UPS |
 | UPS | on the UPS's output | the PC's and monitor's plugs |
 | PC | between the UPS and the PC | the PC |
 | Monitor | between the UPS and the monitor | the monitor |
-| Room lights | on the lights' supply | both ceiling fittings, as one component |
+| Room lights | on the lights' supply | the room's lights, as one component |
 
 The room lights kept the id they had in the DSL Lab (`dsl_vlc_lights`), so
-an existing allocation carries over. In Room in 3D both fittings light up
-while their plug is on, and stay visible when the ceiling slab is hidden.
+an existing allocation carries over. In Room in 3D the mains cable runs from
+the floor socket under the west tarp to the UPS. A ring on the floor around
+the socket, and a post up to the Mains supply label (with a note under it),
+mark where the room's power comes in.
+The team's room model also has a stepladder and two ceiling light panels
+that are not in the room; `ROOM_MODEL.absent` in
+`frontend/src/data/vlcRoom.ts` leaves them out wherever the model is shown.
 
 A Tasmota plug is powered from the socket it sits in, so one that keeps
 reporting proves power reaches it, and one that loses power drops off the

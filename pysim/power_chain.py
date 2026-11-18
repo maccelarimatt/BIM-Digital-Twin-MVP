@@ -4,7 +4,7 @@ The VLC room's power chain, worked out from its smart plugs.
 The room's desk equipment is fed in sequence, each link on a smart plug of
 its own (allocation targets in plugs.AREA_DEVICES):
 
-    mains socket (outside the room's east wall)
+    mains floor socket (outside the room's west tarp)
       └─ UPS
            ├─ PC
            └─ monitor
@@ -79,7 +79,7 @@ def evaluate(plugs: list[dict], stations: dict[str, str]) -> dict:
     def alert(key: str, level: str, text: str) -> None:
         alerts.append({"key": key, "level": level, "text": text})
 
-    # Mains: the plug in the wall socket outside the room.
+    # Mains: the plug in the floor socket outside the room.
     m = state[MAINS]
     if m == "on":
         node(MAINS, "mains", True, "Mains on")

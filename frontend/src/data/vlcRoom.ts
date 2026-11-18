@@ -17,10 +17,14 @@ export const ROOM = {
 
 /** The Blender-authored room model, and how it registers into the frame:
  * Blender exports north as -Z, so Z is reflected; the X mirror restores
- * the model's physical left/right orientation. */
+ * the model's physical left/right orientation. `absent` names the model's
+ * parts (node names, spaces for GLTFLoader's underscores) that are no
+ * longer in the room and are left out wherever it is shown: the
+ * stepladder, and the two ceiling light panels the reconstruction drew. */
 export const ROOM_MODEL = {
   url: "/models/vlc-room.glb",
   scale: [-1, 1, -1] as const,
+  absent: [/^Ladder \|/, /^Ceiling \| (light frame|luminous diffuser)/],
 };
 
 type Vec3 = readonly [number, number, number];

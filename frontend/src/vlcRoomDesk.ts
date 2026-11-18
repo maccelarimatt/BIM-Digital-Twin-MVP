@@ -4,9 +4,11 @@
  * A trapezoid desk with a monitor, keyboard and mouse on it, a PC tower
  * under its south (left, for whoever sits there) end, a UPS under its
  * north (right) end, and an office chair on its east side facing the
- * monitor. The mains socket that feeds the UPS is on the outside of the
- * room's east wall, at its north end, and power cables run
- * from it to the UPS and from the UPS to the PC and the monitor.
+ * monitor. The mains supply comes in from a floor socket just outside the
+ * room's west tarp, behind the desk: its cable runs under the tarp and
+ * across the floor to the UPS, and power cables run from the UPS to the PC
+ * and the monitor. A ring on the floor and a post up to the mains supply's
+ * label mark the socket.
  *
  * Everything is built in the room frame of data/vlcRoom.ts (metres; east
  * is -X, north +Z, up +Y, origin at the floor centre), so the same group
@@ -33,12 +35,14 @@ const MONITOR = { x: -0.17, z: -0.3 };
 const PC = { x: -0.5, z: -0.78, width: 0.18, depth: 0.4, height: 0.38 };
 const UPS = { x: -0.4, z: 0.17, width: 0.15, depth: 0.38, height: 0.22 };
 const CHAIR = { x: -0.97, z: -0.05 };
-/** On the outside of the east wall (inner face x = -1.965, 0.16 m thick),
- * at its north end, facing east (-X). */
-const MAINS_SOCKET = { x: -2.14, y: 0.3, z: 1.9 };
-/** Where the mains cable comes through the foot of the east wall. */
-const EAST_WALL_INSIDE = -1.93;
-/** Over the north light fitting, where the lights' label stands. */
+/** The floor socket the mains plug sits in: on the floor just outside the
+ * west tarp (which hangs at x = 1.91 to 2.06), level with the UPS. */
+const MAINS_SOCKET = { x: 2.3, z: UPS.z + 0.04 };
+/** The mains supply's label stands on a thin post this high over the
+ * socket, clear of the tarp (2.33 m) so it can be seen from inside. */
+const MAINS_PIN_HEIGHT = 2.6;
+/** Near the ceiling over the north half of the room, where the lights'
+ * label stands. */
 const LIGHTS_LABEL = new THREE.Vector3(-0.76, 2.35, 1.47);
 
 export const SUPPLY_COLOURS: Record<PowerSupply, number> = {
@@ -90,7 +94,7 @@ export function buildRoomDesk(): RoomDesk {
   const pcLed = buildPc(group, box, add);
   const upsLed = buildUps(group, box, add);
   buildChair(group, box, add);
-  const plugLed = buildSocket(group, box, add);
+  const { led: plugLed, ring: socketRing } = buildSocket(group, box, add);
 
   // Cables, as runs of straight segments with rounded joints.
   const cable = (points: [number, number, number][]) => {
@@ -111,10 +115,10 @@ export function buildRoomDesk(): RoomDesk {
   const pcBack = PC.x + PC.depth / 2;
   const s = MAINS_SOCKET;
   const cables = {
-    // Out of the socket's smart plug, down, through the foot of the east
-    // wall, across the floor north of the desk and into the back of the UPS.
-    mains: cable([[s.x - 0.05, s.y - 0.05, s.z], [s.x - 0.05, 0.02, s.z], [EAST_WALL_INSIDE, 0.02, s.z],
-                  [upsBack + 0.05, 0.02, s.z], [upsBack + 0.05, 0.02, UPS.z + 0.04], [upsBack, 0.08, UPS.z + 0.04]]),
+    // Out of the floor socket's smart plug, under the west tarp, across
+    // the floor behind the desk and into the back of the UPS.
+    mains: cable([[s.x - 0.03, 0.05, s.z], [s.x - 0.07, 0.02, s.z], [upsBack + 0.05, 0.02, s.z],
+                  [upsBack, 0.08, s.z]]),
     pc: cable([[upsBack, 0.06, UPS.z - 0.04], [upsBack + 0.04, 0.02, UPS.z - 0.04],
                [upsBack + 0.04, 0.02, PC.z], [pcBack, 0.08, PC.z]]),
     monitor: cable([[upsBack, 0.1, UPS.z], [DESK.backX - 0.06, 0.02, 0.0],
@@ -124,7 +128,7 @@ export function buildRoomDesk(): RoomDesk {
   };
 
   const anchors: Record<VlcRoomDeviceId, THREE.Vector3> = {
-    vlc_mains: new THREE.Vector3(s.x - 0.04, s.y + 0.25, s.z),
+    vlc_mains: new THREE.Vector3(s.x, MAINS_PIN_HEIGHT + 0.08, s.z),
     vlc_ups: new THREE.Vector3(UPS.x, UPS.height + 0.15, UPS.z),
     vlc_pc: new THREE.Vector3(PC.x, PC.height + 0.15, PC.z),
     vlc_monitor: new THREE.Vector3(MONITOR.x, DESK.height + 0.5, MONITOR.z),
@@ -151,6 +155,7 @@ export function buildRoomDesk(): RoomDesk {
       };
       const upsSource: PowerSupply = node("vlc_ups")?.supply === "battery" ? "battery" : "mains";
       setColour(cables.mains, SUPPLY_COLOURS[carried("vlc_mains", "mains")]);
+      setColour(socketRing, SUPPLY_COLOURS[carried("vlc_mains", "mains")], 0.6);
       setColour(cables.pc, SUPPLY_COLOURS[carried("vlc_ups", upsSource)]);
       setColour(cables.monitor, SUPPLY_COLOURS[carried("vlc_ups", upsSource)]);
 
@@ -302,16 +307,31 @@ function buildChair(group: THREE.Group, box: Box, add: Add): void {
   group.add(chair);
 }
 
-/** The wall socket outside the east wall with its smart plug. Returns the
- * plug's light (blue on, red switched off, dark not reporting). */
-function buildSocket(group: THREE.Group, box: Box, add: Add): THREE.MeshStandardMaterial {
+/** The floor socket behind the west tarp, its lid open, with the smart
+ * plug standing in it, and a ring on the floor around it that takes the
+ * mains cable's colour, with a post up to the mains supply's label. Returns the plug's light (blue on, red switched
+ * off, dark not reporting) and the ring's material. */
+function buildSocket(group: THREE.Group, box: Box, add: Add):
+    { led: THREE.MeshStandardMaterial; ring: THREE.MeshStandardMaterial } {
   const s = MAINS_SOCKET;
-  box(group, 0.012, 0.09, 0.15, WHITE, s.x, s.y, s.z);
-  box(group, 0.05, 0.06, 0.06, WHITE, s.x - 0.031, s.y, s.z);
+  box(group, 0.14, 0.012, 0.14, CHROME, s.x, 0.006, s.z);
+  box(group, 0.01, 0.12, 0.14, CHROME, s.x + 0.075, 0.07, s.z);  // lid, hinged up on its west edge
+  box(group, 0.05, 0.06, 0.06, WHITE, s.x, 0.042, s.z);
   const led = new THREE.MeshStandardMaterial({ color: 0x30333a, emissive: 0x30333a });
-  add(group, new THREE.CylinderGeometry(0.005, 0.005, 0.004, 12), led, s.x - 0.057, s.y + 0.018, s.z)
-    .rotation.z = Math.PI / 2;
-  return led;
+  add(group, new THREE.CylinderGeometry(0.006, 0.006, 0.004, 12), led, s.x, 0.074, s.z + 0.015);
+  const ring = new THREE.MeshStandardMaterial({
+    color: SUPPLY_COLOURS.unknown, emissive: SUPPLY_COLOURS.unknown, emissiveIntensity: 0.6, side: THREE.DoubleSide,
+  });
+  const marker = new THREE.Mesh(new THREE.RingGeometry(0.17, 0.21, 40), ring);
+  marker.name = "vlc-mains-feed";
+  marker.rotation.x = -Math.PI / 2;
+  marker.position.set(s.x, 0.004, s.z);
+  group.add(marker);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, MAINS_PIN_HEIGHT - 0.08, 8), ring);
+  post.name = "vlc-mains-feed";
+  post.position.set(s.x, 0.08 + (MAINS_PIN_HEIGHT - 0.08) / 2, s.z);
+  group.add(post);
+  return { led, ring };
 }
 
 /** A dark terminal-like desktop, like the room PC's. */

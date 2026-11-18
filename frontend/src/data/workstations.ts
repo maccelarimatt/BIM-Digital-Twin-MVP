@@ -67,8 +67,8 @@ export const DSL_DEVICES = [
 /**
  * The VLC room's electrical components (see vlcRoomDesk.ts), one plug
  * target each; the ids match pysim/plugs.py VLC_ROOM_DEVICES. The mains
- * socket outside the room feeds the UPS, which feeds the PC and the
- * monitor (pysim/power_chain.py). Both ceiling light fittings are one
+ * floor socket behind the room's west tarp feeds the UPS, which feeds the
+ * PC and the monitor (pysim/power_chain.py). The room lights are one
  * component on one plug; it keeps the id it had in the DSL Lab so its
  * plug allocation carries over.
  */
