@@ -46,6 +46,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import threading
 import time
 from typing import Callable
@@ -56,7 +57,10 @@ CAMERA_RETRY_SECONDS = 5
 # A capture taking this long means libcamera has hung; exit so systemd restarts us.
 CAPTURE_HANG_SECONDS = 15
 POWER_CHECK_SECONDS = 30
-THROTTLED_PATH = "/sys/devices/platform/soc/soc:firmware/get_throttled"
+# Under-voltage alarm from the rpi_volt hwmon driver, used when vcgencmd is
+# missing. (The firmware's sysfs get_throttled is deprecated: every read
+# puts a warning with a stack trace in the kernel log.)
+HWMON_GLOB = "/sys/class/hwmon/hwmon*"
 
 logger = logging.getLogger("lns_camera")
 
@@ -230,13 +234,32 @@ class MiniMqtt:
                 logger.exception("Could not handle a message on %s", topic)
 
 
+def _throttled_flags() -> int | None:
+    """The firmware's throttling flags from `vcgencmd get_throttled` (needs
+    the video group), or just the under-voltage-now bit from hwmon."""
+    try:
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5).stdout
+        return int(out.strip().split("=", 1)[1], 16)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        pass
+    import glob
+    for hwmon in glob.glob(HWMON_GLOB):
+        try:
+            with open(hwmon + "/name") as f:
+                if f.read().strip() != "rpi_volt":
+                    continue
+            with open(hwmon + "/in0_lcrit_alarm") as f:
+                return 0x1 if f.read().strip() == "1" else 0
+        except OSError:
+            continue
+    return None
+
+
 def power_warning() -> str | None:
     """The Pi's firmware throttling flags as a sentence, or None if the
     supply has been fine since boot (or the flags cannot be read)."""
-    try:
-        with open(THROTTLED_PATH) as f:
-            flags = int(f.read().strip(), 16)
-    except (OSError, ValueError):
+    flags = _throttled_flags()
+    if flags is None:
         return None
     if flags & 0x1:
         return "under-voltage now: the camera Pi's power supply or cable is too weak"
@@ -351,7 +374,8 @@ class Agent:
             if not Picamera2.global_camera_info():
                 # Picamera2() would fail with a bare IndexError. The firmware
                 # looks for the sensor only at boot.
-                raise RuntimeError("no camera detected: check the ribbon cable at both ends, then reboot the camera Pi")
+                raise RuntimeError("no camera detected: check the ribbon cable at both ends (contacts facing "
+                                   "the right way), then reboot the camera Pi")
             camera = Picamera2()
             main = {"size": (self.args.width, self.args.height), "format": "RGB888"}
             try:

@@ -41,6 +41,9 @@ export interface Light {
     at: string | null;
   } | null;
   lastSeen: string | null;
+  /** The light's own Wi-Fi as the Pi last saw it: proof it is powered.
+   * Null if not seen (or not checked; see LightsStatus.radio_checked). */
+  radio?: { ssid: string; signal: number | null } | null;
 }
 
 export interface LightsStatus {
@@ -49,6 +52,8 @@ export interface LightsStatus {
   api: string;
   age_seconds: number | null;
   lights: Light[];
+  /** Whether the Pi could read its Wi-Fi scan (older servers omit it). */
+  radio_checked?: boolean;
   limits: { power: [number, number]; bits: number; baud: [number, number] };
 }
 
@@ -151,14 +156,23 @@ export function mountRoomLights(host: HTMLElement, pill: HTMLElement): void {
       host.innerHTML = notice + (s.available ? `<div class="empty-state">The service lists no lights.</div>` : "");
       return;
     }
-    host.innerHTML = notice + offlineNotice(s.lights) + s.lights.map((l) => lightRow(l, s)).join("");
+    host.innerHTML = notice + offlineNotice(s.lights, !!s.radio_checked) + s.lights.map((l) => lightRow(l, s)).join("");
   }
 
   /** Say plainly when lights are not connected: the service then accepts
    * changes and the buttons move, but nothing happens in the room. */
-  function offlineNotice(lights: Light[]): string {
+  function offlineNotice(lights: Light[], radioChecked: boolean): string {
     const offline = lights.filter((l) => !l.online);
     if (!offline.length) return "";
+    const powered = offline.filter((l) => l.radio);
+    if (radioChecked && powered.length === offline.length) {
+      const ssids = [...new Set(powered.map((l) => l.radio!.ssid).filter(Boolean))];
+      return `<div class="notice lights-notice" role="status"><strong>${offline.length === lights.length ? "The lights are powered but none is connected to the lights service." : `${offline.length} of ${lights.length} lights are powered but not connected to the lights service.`}</strong>
+        The Pi can see each light's own Wi-Fi${ssids.length ? ` (<code>${ssids.map(esc).join("</code>, <code>")}</code>)` : ""},
+        so they are on, but they are not getting through to the service on the internet: the Wi-Fi they
+        connect through is missing, changed or has no internet. Until that is fixed the service only saves
+        what you set here, and Identify and Send data are refused. The twin itself reaches the service fine.</div>`;
+    }
     const latest = offline.map((l) => l.lastSeen).filter((t): t is string => !!t).sort().pop() ?? null;
     const head = offline.length === lights.length
       ? `None of the ${lights.length} room lights is connected to the lights service${latest ? ` (last heard ${when(latest)}, ${ago(latest)})` : ""}.`
@@ -185,7 +199,9 @@ export function mountRoomLights(host: HTMLElement, pill: HTMLElement): void {
       ? r?.identifying ? "Identifying" : r?.transmitting ? "Sending data"
         : pending ? `Online · switching to ${esc(l.mode)} (still reports ${esc(r!.mode)})`
         : `Online · ${esc(r?.mode ?? "nothing reported yet")}`
-      : `Offline since ${when(l.lastSeen)} (${ago(l.lastSeen)}) · the light itself was last ${esc(r?.mode ?? "unknown")}`;
+      : `Offline since ${when(l.lastSeen)} (${ago(l.lastSeen)})${l.radio
+          ? ` · powered (its Wi-Fi is in range, ${l.radio.signal ?? "?"}%)`
+          : s.radio_checked ? " · its Wi-Fi is not in range" : ""} · last reported ${esc(r?.mode ?? "unknown")}`;
     const disabled = busy.has(l.id) ? "disabled" : "";
     return `
       <div class="light-row" data-light="${esc(l.id)}">

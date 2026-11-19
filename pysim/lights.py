@@ -17,6 +17,12 @@ A light's beacon frequency is read-only here: the system owner sets it,
 and the API refuses it (422). The API limits changes to 30 a minute per
 light, so the page sends a brightness change when the slider is released.
 
+Each light is an ESP whose ID is the end of its MAC address, and while it
+runs it also broadcasts its own Wi-Fi (MAC + 1). So the Pi can tell an
+offline light that is powered (its Wi-Fi is in the Pi's last scan) from one
+that shows no sign of life; that comes from NetworkManager's scan cache,
+without asking for a new scan, so the hotspot is not disturbed.
+
 The API needs no token yet. Once it does, put it in the environment as
 LIGHTS_API_TOKEN (the PDF asks for it to stay on the server, never in a
 web page); it is sent as a bearer token on every request.
@@ -28,6 +34,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 import urllib.error
@@ -48,6 +55,47 @@ POWER_MIN, POWER_MAX = 0.05, 1.0
 MAX_BITS = 500
 BAUD_MIN, BAUD_MAX = 1, 1000
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+# How often to read the Wi-Fi scan cache while a page shows the lights.
+RADIO_SECONDS = 30.0
+
+
+def _nearby_networks() -> list[dict] | None:
+    """Wi-Fi networks in NetworkManager's last scan, or None without nmcli."""
+    try:
+        out = subprocess.run(
+            ["nmcli", "-t", "-e", "yes", "-f", "SSID,BSSID,SIGNAL", "dev", "wifi", "list", "--rescan", "no"],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    networks = []
+    for line in out.stdout.splitlines():
+        # Fields are ':'-separated with ':' inside a value escaped as '\:'.
+        parts = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", line)]
+        if len(parts) != 3:  # SSID, BSSID, SIGNAL
+            continue
+        ssid, bssid, signal = parts
+        networks.append({"ssid": ssid, "bssid": bssid.upper(), "signal": int(signal) if signal.isdigit() else None})
+    return networks
+
+
+def _radio_for(light_id: str, networks: list[dict]) -> dict | None:
+    """The light's own Wi-Fi in the scan: an ESP's access point has the
+    station MAC + 1, and the light ID ends with the station MAC's last three
+    bytes (TX-6C0218 broadcasts as ..:6C:02:19)."""
+    match = re.search(r"([0-9A-Fa-f]{6})$", light_id)
+    if not match:
+        return None
+    base = int(match.group(1), 16)
+    for net in networks:
+        try:
+            tail = int(net["bssid"].replace(":", "")[-6:], 16)
+        except ValueError:
+            continue
+        if 0 <= tail - base <= 3:
+            return {"ssid": net["ssid"], "signal": net["signal"]}
+    return None
 
 
 class LightsError(Exception):
@@ -100,6 +148,8 @@ class LightsClient:
         self._error: str | None = None
         self._fetched_at: float | None = None   # time.time() of the last good read
         self._watched_until = 0.0
+        self._networks: list[dict] | None = None
+        self._networks_at = 0.0
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -170,6 +220,10 @@ class LightsClient:
             self._wake.clear()
 
     def refresh(self) -> None:
+        if time.monotonic() - self._networks_at >= RADIO_SECONDS:
+            networks = _nearby_networks()
+            with self._lock:
+                self._networks, self._networks_at = networks, time.monotonic()
         try:
             raw = self._request("GET", "/lights")
             if not isinstance(raw, list):
@@ -199,7 +253,10 @@ class LightsClient:
                 "error": self._error,
                 "api": self.base_url,
                 "age_seconds": round(age, 1) if age is not None else None,
-                "lights": list(self._lights),
+                "lights": [l | {"radio": _radio_for(l["id"], self._networks) if self._networks is not None else None}
+                           for l in self._lights],
+                # Whether the Pi could read its Wi-Fi scan, so "radio": null means "not seen".
+                "radio_checked": self._networks is not None,
                 "limits": {"power": [POWER_MIN, POWER_MAX], "bits": MAX_BITS, "baud": [BAUD_MIN, BAUD_MAX]},
             }
 
