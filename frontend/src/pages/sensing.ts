@@ -4,7 +4,8 @@
  *
  * Live state of the LightNet-Sense installation: each wall receiver's two
  * photodiodes (voltage, waveform, dominant frequency, data coverage), the
- * ceiling camera, and the light-sensing position model. The model is
+ * room's LED beacons (roomLights.ts), the ceiling camera, and the
+ * light-sensing position model. The model is
  * trained here: an empty-room reference, then captures with one person
  * standing on each marked position, then Train. The ceiling ESP (sensing
  * LEDs and AM2301) has been removed, so captures use the room's light as
@@ -15,6 +16,7 @@
  */
 
 import { cameraFrameHtml, mountRoomCamera } from "../roomCamera";
+import { mountRoomLights } from "../roomLights";
 import {
   channelUsable,
   compareEstimates,
@@ -78,6 +80,17 @@ export function mountSensingPage(root: HTMLElement): void {
         </div>
       </section>
 
+      <section class="card vlc-card">
+        <header class="card-header">
+          <div>
+            <h3>Room lights</h3>
+            <div class="card-sub">LED beacons on the Internet of Light service · switch, dim, find or send data</div>
+          </div>
+          <span class="pill pill-neutral" id="lights-pill">Connecting…</span>
+        </header>
+        <div class="lights-list" id="lights-list"></div>
+      </section>
+
       <div class="grid-2">
         <section class="card vlc-card">
           <header class="card-header">
@@ -130,6 +143,7 @@ export function mountSensingPage(root: HTMLElement): void {
   });
 
   installPositionControls(root);
+  mountRoomLights(root.querySelector<HTMLElement>("#lights-list")!, root.querySelector<HTMLElement>("#lights-pill")!);
   installCameraReference(root);
   const cameraPill = root.querySelector<HTMLElement>("#vlc-camera-pill")!;
   mountRoomCamera(root.querySelector<HTMLElement>("#vlc-camera")!, (live) => {

@@ -10,8 +10,7 @@ const TAB_LABELS: Partial<Record<Route, string>> = {
   overview: "Overview",
   twin: "Digital Twin",
   sensing: "VLC Room",
-  assets: "Assets",
-  plugs: "Smart Plugs",
+  assets: "Assets & Plugs",
 };
 
 /** The tab highlighted for a route that has none of its own. */

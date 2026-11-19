@@ -30,7 +30,7 @@ hardware or is shown as missing.
 ```
 .
 ├── frontend/       Vite + TypeScript + That Open Components dashboard
-├── pysim/          web server: sensors, smart plugs, VLC room, assistant
+├── pysim/          web server: sensors, smart plugs, VLC room, room lights, assistant
 ├── vlc_firmware/   code for the VLC room's ESP32s and camera Pi (flash these)
 ├── model/          Blender/Bonsai source and the lab IFC
 ├── hotspot/        Wi-Fi hotspot, captive portal and MQTT broker settings
@@ -66,7 +66,7 @@ The site is one dashboard for the whole electronics lab, with the VLC room
 (below) as part of it: **Overview** (lab sensors, plugs and a VLC room
 summary), **Digital Twin** (the lab in 3D, with the VLC room in its
 north-east pocket), **VLC Room** (photodiodes, camera and the position
-model, with the room in 3D one click away), **Assets** and **Smart Plugs**.
+model and room lights, with the room in 3D one click away) and **Assets & Plugs**.
 All the hardware, the plugs and the VLC room's ESPs and camera, joins the same
 `BidvestTwinLab` Wi-Fi and reports to the same MQTT broker, so a plain
 `./run.sh` brings everything up together.
@@ -91,8 +91,8 @@ like a table, one label per device: Monitor 1 (north), Monitor 2 and the
 oscilloscope (`frontend/src/areaLayer.ts`). Each device takes its own smart
 plug and shows that plug's state and power. Clicking a device opens it in
 the sidebar's station panel, as for a station, to pick its plug or switch
-it; the plug can also be chosen under "DSL Lab" in the Station column on
-the Smart Plugs page.
+it; the device also has its own row, with its plug picker, on the Assets &
+Plugs page.
 
 ### VLC room desk and power chain
 
@@ -272,6 +272,39 @@ minutes. Hotspot chips also cap the number of clients (often about ten); the
 planned dedicated access point removes that limit with no firmware change,
 as long as it keeps the same Wi-Fi name and the Pi keeps 10.42.0.1.
 
+### Room lights (Lights API)
+
+The room's LED beacons are run by the Internet of Light service, not by
+this Pi, and the twin reaches them through its Lights API v1
+(`https://rtls.setraholdings.africa/api/v1`). `pysim/lights.py` polls
+`GET /lights` every 3 s while a page shows them and passes changes on; the
+**Room lights** card on the VLC Room page shows each light's state and has:
+
+- **Mode**: Off, On (steady) or Beacon (flickers at its frequency, too fast
+  to see, so receivers can locate themselves). A light marked
+  *Positioning* only helps locate people while it is a beacon, so the page
+  asks before switching one away from beacon.
+- **Brightness**: the beacon strength, 5-100 %. The service applies it in
+  beacon mode; it is sent when the slider is released, because the service
+  allows 30 changes a minute per light.
+- **Frequency**: shown, but it **cannot be changed** from the twin: the API
+  refuses it (422) and leaves it to the service's system owner.
+- **Identify** (blink at 2 Hz for 8 s) and **Send data** (text or bits, up
+  to 500 bits, as light). Both need the light online; a mode or brightness
+  change made while it is offline is applied when it reconnects.
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/api/lights` | Every light, as the service last reported it |
+| POST | `/api/lights/<id>` | `{"mode": "off"\|"on"\|"beacon", "power": 0.05-1}`, either or both |
+| POST | `/api/lights/<id>/identify` | Blink it to find it |
+| POST | `/api/lights/<id>/transmit` | `{"bits": "0101…", "baud": 10}` (ms per bit) |
+
+The API needs no token yet. When the service starts asking for one, put it
+in the server's environment as `LIGHTS_API_TOKEN` (never in the page); the
+VLC Room page says so if it is missing. `LIGHTS_API_URL` points the twin at
+another server.
+
 ### Live sensors
 
 The server runs directly on the Pi so it can reach the hardware, and the
@@ -293,9 +326,9 @@ controller yet, so those cards say so.
 ### Workstation power (smart plugs)
 
 Each of the 90 workstations takes its status and power draw from the smart plug
-allocated to it. Once a plug is initialised, allocate it with the **Station**
-picker on the Smart Plugs page or the **Smart plug** picker on the Assets page
-(one plug per station; picking a station that already has a plug replaces it).
+allocated to it. Once a plug is initialised it is listed first on the
+**Assets & Plugs** page as a spare plug; pick what it powers there, or use the
+**Smart plug** picker on the asset's own row (one plug per station; picking a station that already has a plug replaces it).
 In the Digital Twin, stations with no plug are grey; allocated stations are
 red (plug offline), green (idle, 0–5 W), yellow (in use, over 5 W) or purple
 (plug online but switched off). Allocations are saved to `data/station_plugs.json`
@@ -378,7 +411,7 @@ direct connection does not depend on the university network and normally will
 not provide internet access while connected.
 
 The site is laid out for phones as well as the Pi's screen. On narrow screens
-(700 px and below) the Assets and Smart Plugs tables become one card per row,
+(700 px and below) the Assets & Plugs table becomes one card per row,
 controls are larger to tap, and opening a table in the Digital Twin zooms the
 3D view onto it (closing it zooms back out). Wider screens are unaffected.
 
@@ -399,7 +432,7 @@ and is also removed during cleanup, so it cannot start when the Pi boots.
 ### Smart plugs (Tasmota)
 
 `run.sh` also starts a mosquitto broker that is reachable
-only on the hotspot (`hotspot/mosquitto.conf`), and the **Smart Plugs** tab
+only on the hotspot (`hotspot/mosquitto.conf`), and the **Assets & Plugs** tab
 shows every Tasmota plug connected to it: on/off control, live load, voltage,
 current, energy used today and Wi-Fi signal. `./setup.sh` installs mosquitto,
 `python3-paho-mqtt` and `iw`.
@@ -408,7 +441,7 @@ To add a plug:
 
 1. Plug it in and switch it on. A factory-fresh or reset plug opens an open
    setup network called `tasmota-XXXXXX-NNNN`.
-2. On the Smart Plugs tab press **Scan for plugs**, give the plug a name and
+2. On the Assets & Plugs tab press **Scan for plugs**, give the plug a name and
    press **Connect & initialise**.
 3. The Pi's Wi-Fi chip works on one channel at a time and the plug's setup
    network sits on its own channel, so for about a minute the Pi pauses the

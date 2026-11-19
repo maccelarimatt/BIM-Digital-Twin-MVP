@@ -2,8 +2,8 @@
  * Shared smart-plug client.
  *
  * Polls /api/plugs (pysim/plugs.py) and fans the result out to every
- * page that needs it: the plugs page, the station overlays and station
- * panel on the twin, the assets table and the overview. A failed poll keeps the last good
+ * page that needs it: the Assets & Plugs page, the station overlays and
+ * station panel on the twin, and the overview. A failed poll keeps the last good
  * data and marks it stale rather than blanking every page. Each poll also
  * carries the shared status threshold and colours (statusSettings.ts) and
  * the VLC room's power chain with its alerts (powerAlerts.ts).

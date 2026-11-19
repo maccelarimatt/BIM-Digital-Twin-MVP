@@ -7,12 +7,16 @@
  * behind any CDN.
  */
 
-export type Route = "overview" | "twin" | "sensing" | "room" | "assets" | "plugs";
-export const ROUTES: readonly Route[] = ["overview", "twin", "sensing", "room", "assets", "plugs"];
-export const NAV_ROUTES: readonly Route[] = ["overview", "twin", "sensing", "assets", "plugs"];
+export type Route = "overview" | "twin" | "sensing" | "room" | "assets";
+export const ROUTES: readonly Route[] = ["overview", "twin", "sensing", "room", "assets"];
+export const NAV_ROUTES: readonly Route[] = ["overview", "twin", "sensing", "assets"];
+
+/** Old links: the Smart Plugs page is now part of Assets & Plugs. */
+const ALIASES: Record<string, Route> = { plugs: "assets" };
 
 export function currentRoute(): Route {
   const raw = location.hash.replace(/^#\/?/, "");
+  if (raw in ALIASES) return ALIASES[raw];
   return (ROUTES as readonly string[]).includes(raw) ? (raw as Route) : ROUTES[0];
 }
 

@@ -148,7 +148,7 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
       key: "allocated", label: "Stations with a plug",
       value: `${allocated.length}/${STATION_COUNT}`,
       status: "normal",
-      sub: allocated.length ? "Allocated on the Smart Plugs page" : "No data until plugs are allocated",
+      sub: allocated.length ? "Allocated on the Assets & Plugs page" : "No data until plugs are allocated",
     },
   ];
 }

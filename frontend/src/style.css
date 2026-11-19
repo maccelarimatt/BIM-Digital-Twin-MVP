@@ -1353,7 +1353,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .hw-list dd { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; }
 
 /* --- SMART PLUGS page --- */
-.page-plugs .page-inner > .card { margin-bottom: 16px; }
+.page-assets .page-inner > .card { margin-bottom: 16px; }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .link-btn {
   background: none;
@@ -1365,8 +1365,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   cursor: pointer;
 }
 .link-btn:hover { text-decoration: underline; }
-.plug-table thead th.num { text-align: right; }
-.plug-table .muted { font-size: 12px; margin-top: 2px; }
+.device-table thead th.num { text-align: right; }
 .station-select { min-width: 150px; max-width: 240px; }
 
 .plug-setup { padding: 12px 18px 16px; }
@@ -1665,25 +1664,14 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   .asset-table td[data-cell="name"] code { font-size: 12px; font-weight: 400; }
 
   /* Assets: status | power, station, position | split, plug picker. */
-  .asset-table:not(.plug-table) td[data-cell="status"] { grid-column: 1; grid-row: 1; }
-  .asset-table:not(.plug-table) td[data-cell="power"] { grid-column: 2; grid-row: 1; justify-content: flex-end; font-size: 16px; }
-  .asset-table:not(.plug-table) td[data-cell="position"] { grid-column: 1; }
-  .asset-table:not(.plug-table) td[data-cell="split"] { grid-column: 2; justify-content: flex-end; }
-  .asset-table:not(.plug-table) td[data-cell="plug"] { grid-column: 1 / -1; }
+  .asset-table td[data-cell="status"] { grid-column: 1; grid-row: 1; }
+  .asset-table td[data-cell="power"] { grid-column: 2; grid-row: 1; justify-content: flex-end; font-size: 16px; }
+  .asset-table td[data-cell="position"] { grid-column: 1; }
+  .asset-table td[data-cell="split"] { grid-column: 2; justify-content: flex-end; }
+  .asset-table td[data-cell="plug"] { grid-column: 1 / -1; }
   .asset-table tr.split-child { padding-left: 28px; background: color-mix(in srgb, var(--accent) 4%, transparent); }
   .asset-table .split-child-label { padding-left: 0; }
 
-  /* Smart plugs: name | switch, status, station, readings (3 a row), topic. */
-  .plug-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .plug-table td[data-cell="name"] { grid-column: 1 / 3; grid-row: 1; }
-  .plug-table td[data-cell="power"] { grid-column: 3; grid-row: 1; justify-content: flex-end; }
-  .plug-table td[data-cell="status"],
-  .plug-table td[data-cell="station"] { grid-column: 1 / -1; }
-  .plug-table td[data-cell="reading"] { display: block; text-align: left; font-size: 15px; }
-  .plug-table td[data-cell="reading"]::before { display: block; margin-bottom: 2px; font-size: 11px; }
-  .plug-table td[data-cell="topic"] { order: 1; grid-column: 1 / -1; flex-wrap: wrap; font-size: 13px; }
-  .plug-table td[data-cell="topic"] code { font-size: 13px; }
-  .plug-table td[data-cell="actions"] { order: 2; grid-column: 1 / -1; }
 
   /* Digital Twin: larger 3D labels, with hit areas bigger than they look. */
   .station-node { min-width: 112px; }
@@ -1909,3 +1897,72 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .room-power-mode.supply-battery { color: var(--supply-battery); }
 .room-power-mode.supply-none { color: var(--supply-none); }
 .room-power-mode.supply-unknown { color: var(--muted); }
+
+/* --- VLC Room: room lights (roomLights.ts) --- */
+.lights-list { padding: 4px 18px 8px; }
+.lights-notice { margin: 10px 0; }
+.light-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.3fr) auto minmax(200px, 1fr) minmax(150px, 0.8fr) auto;
+  gap: 10px 20px;
+  align-items: center;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.light-row:last-child { border-bottom: none; }
+.light-meta { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.light-meta .status-dot { margin-top: 6px; flex: 0 0 auto; }
+.light-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text); }
+.light-name code { font-size: 12px; }
+.light-status { font-size: 12px; margin-top: 2px; }
+.light-control { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 4px 10px; min-width: 0; }
+.light-control input[type="range"] { width: 100%; min-width: 0; accent-color: var(--accent); }
+.light-control input[type="range"]:disabled { opacity: 0.55; }
+.light-control output { font-variant-numeric: tabular-nums; min-width: 3.5em; text-align: right; color: var(--text); }
+.light-control > strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.light-hint { grid-column: 1 / -1; font-size: 12px; }
+.light-actions { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.light-send > summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 7px 0; }
+.light-send form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.light-send .search-input { width: 220px; }
+.light-send .light-baud { width: 80px; }
+.light-msg { grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--ok); }
+.light-msg.error { color: var(--danger); }
+.light-msg[hidden] { display: none; }
+@media (max-width: 1200px) {
+  .light-row { grid-template-columns: 1fr auto; }
+  .light-meta { grid-column: 1 / -1; }
+  .light-actions { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  .lights-list { padding: 0 12px 4px; }
+  .light-row { grid-template-columns: 1fr; }
+  .light-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .light-send .search-input { width: 100%; }
+}
+
+/* --- ASSETS & PLUGS: one row per asset with its plug --- */
+.device-table .plug-pick { display: flex; align-items: center; gap: 8px; }
+.device-table .plug-meta { font-size: 12px; margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.device-table .plug-meta code { font-size: 12px; color: var(--text-dim); }
+.device-table td[data-cell="reading"] { white-space: nowrap; }
+.device-table tr.spare-row td { background: color-mix(in srgb, var(--warn) 6%, transparent); }
+@media (max-width: 700px) {
+  /* Name | switch, status, location | split, plug picker, readings 3 a row. */
+  .device-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .asset-table.device-table td[data-cell="name"] { grid-column: 1 / 3; grid-row: 1; }
+  .asset-table.device-table td[data-cell="switch"] { grid-column: 3; grid-row: 1; justify-content: flex-end; }
+  .asset-table.device-table td[data-cell="switch"]::before { display: none; }
+  .asset-table.device-table td[data-cell="status"] { grid-column: 1 / -1; grid-row: auto; }
+  .asset-table.device-table td[data-cell="position"] { grid-column: 1 / 3; }
+  .asset-table.device-table td[data-cell="split"] { grid-column: 3; justify-content: flex-end; }
+  .asset-table.device-table td[data-cell="plug"] { grid-column: 1 / -1; display: block; }
+  .asset-table.device-table td[data-cell="plug"]::before { display: block; margin-bottom: 6px; }
+  .device-table .plug-pick .station-select { flex: 1 1 auto; max-width: none; }
+  .asset-table.device-table td[data-cell="reading"] { display: block; text-align: left; font-size: 15px; }
+  .asset-table.device-table td[data-cell="reading"]::before { display: block; margin-bottom: 2px; font-size: 11px; }
+}
+@media (max-width: 700px) {
+  /* Four filters: two by two rather than three and one. */
+  .page-assets .toolbar-controls .segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

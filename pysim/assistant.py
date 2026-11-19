@@ -30,6 +30,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
+import lights
 import plugs
 import power_chain
 import sensors
@@ -288,6 +289,7 @@ def snapshot() -> str:
                      f"{_target_status(by_topic.get(active[target]))}.")
     lines.extend(_power_lines(s["power_chain"]))
     lines.extend(_vlc_lines())
+    lines.extend(_lights_lines())
     return "\n".join(lines)
 
 
@@ -324,6 +326,28 @@ def _vlc_lines() -> list[str]:
     return lines
 
 
+def _lights_lines() -> list[str]:
+    """The room's LED beacons, from the Internet of Light's Lights API."""
+    st = lights.client.status()
+    if not st["available"]:
+        lights.client.refresh()
+        st = lights.client.status()
+    if not st["available"]:
+        return [f"Room lights (Lights API): NOT REACHABLE. {st['error']}"]
+    lines = ["Room lights (LED beacons on the Internet of Light service; mode off/on/beacon, "
+             "brightness = beacon strength, frequency set by the system owner only):"]
+    for l in st["lights"]:
+        state = (f"{'online' if l['online'] else 'OFFLINE, last seen ' + str(l['lastSeen'])}; "
+                 f"mode {l['mode']}, brightness {round((l['power'] or 0) * 100)}%, "
+                 f"{l['frequencyHz']} Hz")
+        if l["onSite"]:
+            state += f", used for positioning as anchor {l['anchor']}"
+        lines.append(f"- {l['name'] or l['id']} ({l['id']}): {state}.")
+    if not st["lights"]:
+        lines.append("- The service lists no lights.")
+    return lines
+
+
 # ---------------------------------------------------------------------------
 # Guide to the site (what the assistant can explain)
 # ---------------------------------------------------------------------------
@@ -339,13 +363,16 @@ Pages (tabs along the top):
   BME280 sensor, the Pi camera snapshot, total power draw, active stations,
   plugs online, a chart of the stations drawing the most power, and a
   hardware status list.
-- Assets: a table of all {plugs.STATION_COUNT} workstations (15 tables, six stations
-  each, positions A-F). Filter by "With plug"/"No plug", position or search.
-  Pick a plug for a station in the "Smart plug" column. The "Split" switch
-  gives the station's four instruments their own rows and plug pickers.
-- Smart Plugs: every Tasmota smart plug with on/off switch, load, voltage,
-  current, energy today and Wi-Fi signal. Rename a plug, remove an offline
-  one, choose its station in the Station column, and add new plugs.
+- Assets & Plugs: one table of every powered asset and its Tasmota smart
+  plug: all {plugs.STATION_COUNT} workstations (15 tables, six stations each,
+  positions A-F), then the DSL Lab and VLC Room devices. Each row has the
+  plug picker ("Smart plug" column) with the plug's topic and IP under it
+  (Rename; Remove while offline), an on/off switch, load, voltage, current,
+  energy today and Wi-Fi signal. The "Split" switch gives a station's four
+  instruments their own rows and plug pickers. Plugs that power nothing yet
+  are listed first as spare plugs, with a picker for what they power. Filter
+  by "With plug"/"No plug"/"Spare plugs", location (position A-F, DSL Lab,
+  VLC Room) or search. "Add a plug" and "Setup progress" are below the table.
 - Digital Twin: 3D model of the lab. Click a table label to show its six
   stations, then click a station (or choose it in the "Station" dropdown in
   the sidebar) to open its panel: live readings for its plug(s), on/off
@@ -362,8 +389,7 @@ Pages (tabs along the top):
   UPS feeds, and the room lights (one component). Click a
   device (or choose it under "DSL Lab" or "VLC Room" in the sidebar's
   "Station" dropdown) to open it in the same panel as a station: readings,
-  on/off switch and plug picker. Smart Plugs also lists them in its
-  Station column. When the mains is lost, the UPS's output is lost, or a
+  on/off switch and plug picker. Assets & Plugs also lists them. When the mains is lost, the UPS's output is lost, or a
   link is switched off, a red or amber banner appears at the top of every
   page until power returns; the Room in 3D page shows the same chain with
   its cables coloured by supply (green mains, amber battery, red none). The
@@ -372,9 +398,18 @@ Pages (tabs along the top):
   receiver's photodiodes (voltage, waveform, measured frequency), the
   ceiling camera with people tracking, and the light-sensing position model
   (empty-room reference, captures on the floor marks, Train, live
-  prediction), which uses the room's light as it is. The room's ceiling ESP
-  (the six sensing LEDs and its temperature sensor) has been removed, so
-  there are no LED frequency controls or room temperature here. "Room in
+  prediction), which uses the room's light as it is. The "Room lights" card
+  controls the room's LED beacons on the Internet of Light service: mode
+  Off / On / Beacon (beacon flickers too fast to see so receivers can locate
+  themselves; a light marked "Positioning" only helps locate people while it
+  is a beacon), a Brightness slider (5-100 %, the beacon strength, which the
+  service applies in beacon mode), Identify (blinks it at 2 Hz for 8 s) and
+  "Send data" (text or bits as light, 1-500 bits). The beacon frequency is
+  shown but cannot be changed from the twin: the service's system owner sets
+  it. A light that is offline keeps a change and applies it when it
+  reconnects; Identify and Send data need it online. The room's ceiling ESP
+  (with its temperature sensor) has been removed, so there is no room
+  temperature here. "Room in
   3D" shows the room model with the photodiodes, the desk equipment and
   the live position.
 
@@ -391,13 +426,13 @@ Adding a new smart plug:
 1. Plug it in. A new or reset plug opens a Wi-Fi network called
    tasmota-XXXXXX-NNNN and its LED blinks.
 2. On a phone, join that network and open http://192.168.4.1. Choose the
-   lab hotspot network, enter its password (shown on the Smart Plugs page
+   lab hotspot network, enter its password (shown on the Assets & Plugs page
    under "Set a plug up by hand instead") and press Save.
 3. Reconnect the phone to the lab hotspot, wait about 30 seconds, then on
-   the Smart Plugs page press "Scan for plugs".
+   the Assets & Plugs page press "Scan for plugs".
 4. The plug is listed as waiting on the hotspot. Give it a name, keep the
    SmartPad EM32 template selected, and press "Initialise".
-5. When setup finishes, choose its station in the Station column.
+5. When setup finishes, it is listed first as a spare plug; choose what it powers there.
 "Try automatic" lets the Pi join the plug's network itself, but the Pi 5
 Wi-Fi often cannot, and it pauses the hotspot for about a minute.
 A long press on the plug's button factory-resets it (reopens setup mode).

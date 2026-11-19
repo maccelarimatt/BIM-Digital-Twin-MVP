@@ -12,7 +12,9 @@
  * One dashboard covers the whole lab, the VLC room included. Temperature,
  * pressure, humidity and the camera come live from the host (see
  * telemetry.ts); workstation power comes from the smart plug allocated to
- * each station (see plugsClient.ts); the VLC room's wall photodiodes,
+ * each station (see plugsClient.ts), managed with the plugs themselves on the
+ * Assets & Plugs page; the room's LED beacons come from the Lights API
+ * through the Pi (roomLights.ts); the VLC room's wall photodiodes,
  * camera and light-sensing position model come from /api/vlc
  * (see vlcClient.ts). All of the room's hardware reaches the Pi over the
  * same Wi-Fi and MQTT broker as the plugs. The lab assistant chat
@@ -30,7 +32,6 @@ import { mountNav } from "./nav";
 import { mountPowerAlerts } from "./powerAlerts";
 import { mountAssetsPage } from "./pages/assets";
 import { mountOverviewPage, repaintOverviewCharts } from "./pages/overview";
-import { mountPlugsPage } from "./pages/plugs";
 import { mountRoomPage } from "./pages/room";
 import { mountSensingPage } from "./pages/sensing";
 import { mountTwinPage } from "./pages/twin";
@@ -45,7 +46,6 @@ if (!app) throw new Error("#app not found");
 const MOUNT: Record<Route, (root: HTMLElement) => void | Promise<void>> = {
   overview: mountOverviewPage,
   assets: mountAssetsPage,
-  plugs: mountPlugsPage,
   twin: mountTwinPage,
   sensing: mountSensingPage,
   room: mountRoomPage,

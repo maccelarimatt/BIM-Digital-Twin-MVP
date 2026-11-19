@@ -38,8 +38,7 @@ interface Message {
 
 const PAGE_NAMES: Record<Route, string> = {
   overview: "Overview",
-  assets: "Assets",
-  plugs: "Smart Plugs",
+  assets: "Assets & Plugs",
   twin: "Digital Twin",
   sensing: "VLC Sensing",
   room: "VLC Digital Twin",
