@@ -184,21 +184,39 @@ The server side (`pysim/vlc.py`) serves:
 | POST | `/api/vlc/position/undo`, `/train`, `/live` | Remove the last capture, train, `{"running": true/false}` |
 
 **Camera Pi.** It runs `vlc_firmware/camera_pi/lns_camera.py` as a service and joins
-`BidvestTwinLab` by DHCP; no fixed address is needed. Copy the
-`vlc_firmware/camera_pi/` folder to it and, while it still has internet, run
-from that folder:
+`BidvestTwinLab` by DHCP; no fixed address is needed. The agent needs only
+Python, picamera2 and simplejpeg, which Raspberry Pi OS already has (its MQTT
+client is built in), so it installs without internet. The hotspot gives its
+clients none. From the twin Pi, with the camera Pi on the hotspot (find its
+address with `ip neigh show dev uap0`; its MAC starts `d8:3a:dd`):
+
+```bash
+# on the twin Pi
+scp vlc_firmware/camera_pi/lns_camera.py vlc_firmware/camera_pi/lns-camera.service <user>@<camera-ip>:
+ssh <user>@<camera-ip>
+```
+
+then, in the camera Pi's home folder:
 
 ```bash
 # on the camera Pi
-sudo apt install python3-picamera2 python3-paho-mqtt python3-simplejpeg
 sudo systemctl disable --now lightnet-sense-camera cloudflared 2>/dev/null   # the old HTTP stream and tunnel
 sudo cp lns_camera.py /usr/local/bin/ && sudo cp lns-camera.service /etc/systemd/system/
-sudo systemctl enable lns-camera
+sudo systemctl daemon-reload && sudo systemctl enable --now lns-camera
+journalctl -u lns-camera -n 20 --no-pager   # expect "Connected to the broker at 10.42.0.1:1883"
+```
+
+A camera Pi that is not on the hotspot yet joins it with (then reboot):
+
+```bash
 sudo nmcli connection add type wifi ifname wlan0 con-name BidvestTwinLab \
   ssid BidvestTwinLab wifi-sec.key-mgmt wpa-psk wifi-sec.psk BidvestTwin \
   ipv4.method auto connection.autoconnect-priority 10
-sudo reboot
 ```
+
+If the VLC Room page says the camera is offline while `iw dev uap0 station
+dump` lists the camera Pi, the agent is not running there: check
+`systemctl status lns-camera` on the camera Pi.
 
 The VLC Room page shows a still about once a second (`GET /api/vlc/camera.jpg`).
 
