@@ -276,6 +276,10 @@ class Agent:
         try:
             from picamera2 import Picamera2
             import simplejpeg  # noqa: F401  (checked here so a missing package is reported)
+            if not Picamera2.global_camera_info():
+                # Picamera2() would fail with a bare IndexError. The firmware
+                # looks for the sensor only at boot.
+                raise RuntimeError("no camera detected: check the ribbon cable at both ends, then reboot the camera Pi")
             camera = Picamera2()
             main = {"size": (self.args.width, self.args.height), "format": "RGB888"}
             try:
