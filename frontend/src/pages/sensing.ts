@@ -147,15 +147,9 @@ export function mountSensingPage(root: HTMLElement): void {
   installCameraReference(root);
   const cameraPill = root.querySelector<HTMLElement>("#vlc-camera-pill")!;
   mountRoomCamera(root.querySelector<HTMLElement>("#vlc-camera")!, (live) => {
+    const cam = latestVlc()?.camera;
     cameraPill.className = `pill ${live ? "pill-ok" : "pill-warn"}`;
-    cameraPill.textContent = live ? "Live" : "Offline";
-    const reason = latestVlc()?.camera?.error;
-    const empty = root.querySelector<HTMLElement>("#vlc-camera [data-role='camera-empty']")!;
-    if (!live) {
-      empty.textContent = reason
-        ? `The room camera is not reachable (${reason}).`
-        : "The room camera is not reachable.";
-    }
+    cameraPill.textContent = live ? "Live" : cam?.online ? "Camera fault" : "Offline";
   });
   window.addEventListener("twin:theme", () => drawAllWaves(root));
   window.addEventListener("resize", () => drawAllWaves(root));
@@ -229,9 +223,13 @@ function renderKpis(root: HTMLElement, s: VlcStatus): void {
     { label: "Wall receivers live", value: `${live.length}/${EXPECTED_RECEIVERS}`,
       status: live.length === EXPECTED_RECEIVERS ? "normal" : live.length ? "warning" : "critical",
       sub: `${usable} of ${fitted} fitted photodiodes at full rate; slower ones make captures take longer` },
-    { label: "Room camera", value: s.camera.online ? "Online" : "Offline",
-      status: s.camera.online ? "normal" : "warning",
-      sub: s.camera.online ? "Stills over MQTT while a VLC page is open" : "The camera Pi is not on the twin's Wi-Fi" },
+    { label: "Room camera",
+      value: !s.camera.online ? "Offline" : s.camera.fault ? "Fault" : "Online",
+      status: !s.camera.online ? "warning" : s.camera.fault || s.camera.power_warning ? "warning" : "normal",
+      sub: !s.camera.online ? "The camera Pi is not on the twin's Wi-Fi"
+        : s.camera.fault ? `The Pi is connected; its camera: ${s.camera.fault}`
+        : s.camera.power_warning ? `Camera Pi power: ${s.camera.power_warning}`
+        : "Stills over MQTT while a VLC page is open" },
     { label: "Light-sensing position", value: predLive && mark ? mark.label : "—",
       status: "normal",
       sub: predLive && pred.label ? `${Math.round((pred.scores[pred.label] ?? 0) * 100)}% score · ${ago(pred.updated_at)}`

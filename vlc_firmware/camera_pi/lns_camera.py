@@ -18,7 +18,13 @@ LightNet-Sense stream, so the twin's camera calibration still applies.
 
 It joins the broker before it opens the camera, so a camera that will not
 start shows on the twin (with the reason) instead of the agent restarting
-unseen; it keeps retrying the camera every few seconds.
+unseen; it keeps retrying the camera every few seconds. A camera that fails
+while running (a loose ribbon cable makes the sensor drop out) is closed and
+reopened in place rather than taking the agent down, and one that stops
+delivering frames altogether (libcamera can then block forever) makes the
+agent exit so systemd restarts it. The retained info also carries the Pi's
+power state (under-voltage, the usual cause of a camera and Wi-Fi that come
+and go on a Pi Zero) and its uptime, so reboots show on the twin.
 
 MQTT is built in (MiniMqtt below) rather than taken from paho-mqtt: the
 hotspot gives its clients no internet, so a package missing on the camera Pi
@@ -35,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import select
 import signal
 import socket
@@ -46,6 +53,10 @@ from typing import Callable
 LEASE_SECONDS = 10
 MAX_FPS = 5.0
 CAMERA_RETRY_SECONDS = 5
+# A capture taking this long means libcamera has hung; exit so systemd restarts us.
+CAPTURE_HANG_SECONDS = 15
+POWER_CHECK_SECONDS = 30
+THROTTLED_PATH = "/sys/devices/platform/soc/soc:firmware/get_throttled"
 
 logger = logging.getLogger("lns_camera")
 
@@ -219,6 +230,33 @@ class MiniMqtt:
                 logger.exception("Could not handle a message on %s", topic)
 
 
+def power_warning() -> str | None:
+    """The Pi's firmware throttling flags as a sentence, or None if the
+    supply has been fine since boot (or the flags cannot be read)."""
+    try:
+        with open(THROTTLED_PATH) as f:
+            flags = int(f.read().strip(), 16)
+    except (OSError, ValueError):
+        return None
+    if flags & 0x1:
+        return "under-voltage now: the camera Pi's power supply or cable is too weak"
+    if flags & 0x10000:
+        return "under-voltage since boot: the camera Pi's power supply or cable is too weak"
+    if flags & 0x4:
+        return "throttled now (too hot or underpowered)"
+    if flags & 0x40000:
+        return "throttled since boot (too hot or underpowered)"
+    return None
+
+
+def uptime_seconds() -> int | None:
+    try:
+        with open("/proc/uptime") as f:
+            return int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--broker", default="10.42.0.1", help="the twin Pi's address")
@@ -242,6 +280,8 @@ class Agent:
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
         self.camera_error: str | None = None
+        self.power: str | None = power_warning()
+        self.capture_started: float | None = None
 
     def publish_info(self) -> None:
         info = {
@@ -249,10 +289,42 @@ class Agent:
             "width": self.args.width, "height": self.args.height,
             "sensor_mode": [2028, 1520, 12], "quality": self.args.quality,
             "max_fps": MAX_FPS, "lease_seconds": LEASE_SECONDS,
+            "uptime_seconds": uptime_seconds(),
         }
         if self.camera_error:
             info["camera_error"] = self.camera_error
+        if self.power:
+            info["power_warning"] = self.power
         self.client.publish(self.prefix + "info", json.dumps(info), retain=True)
+
+    def set_camera_error(self, error: str | None) -> None:
+        if error != self.camera_error:
+            if error:
+                logger.error("Camera: %s", error)
+            self.camera_error = error
+            self.publish_info()
+
+    def watchdog(self) -> None:
+        """Watch the power flags, and end the process if a capture hangs:
+        a camera that stops answering can block libcamera for good, and only
+        a fresh process (systemd restarts it) gets it back."""
+        last_power = time.monotonic()
+        while not self.stop.wait(2.0):
+            started = self.capture_started
+            if started is not None and time.monotonic() - started > CAPTURE_HANG_SECONDS:
+                self.set_camera_error(
+                    f"the camera stopped delivering frames for {CAPTURE_HANG_SECONDS} s; restarting the camera agent")
+                time.sleep(0.5)  # let the info message go out
+                logger.error("Capture hung; exiting so systemd restarts the agent")
+                os._exit(3)
+            if time.monotonic() - last_power >= POWER_CHECK_SECONDS:
+                last_power = time.monotonic()
+                power = power_warning()
+                if power != self.power:
+                    if power:
+                        logger.warning("Power: %s", power)
+                    self.power = power
+                    self.publish_info()
 
     def on_connect(self) -> None:
         logger.info("Connected to the broker at %s:%d", self.args.broker, self.args.port)
@@ -292,21 +364,22 @@ class Agent:
             camera.configure(config)
             camera.start()
         except Exception as err:  # noqa: BLE001  (any failure is reported, then retried)
-            error = f"{type(err).__name__}: {err}"[:300]
-            if error != self.camera_error:
-                logger.error("Camera did not start: %s", error)
-            self.camera_error = error
-            self.publish_info()
-            if camera is not None:
-                try:
-                    camera.close()
-                except Exception:  # noqa: BLE001
-                    pass
+            self.set_camera_error(f"{type(err).__name__}: {err}"[:300])
+            self.close_camera(camera)
             return None
         logger.info("Camera started")
-        self.camera_error = None
-        self.publish_info()
+        self.set_camera_error(None)
         return camera
+
+    @staticmethod
+    def close_camera(camera) -> None:
+        if camera is None:
+            return
+        for step in (camera.stop, camera.close):
+            try:
+                step()
+            except Exception:  # noqa: BLE001  (it is being discarded anyway)
+                pass
 
     def shut_down(self) -> None:
         self.client.publish(self.prefix + "status", "offline", retain=True)
@@ -314,32 +387,39 @@ class Agent:
 
     def run(self) -> None:
         self.client.start(self.args.broker, self.args.port)
+        threading.Thread(target=self.watchdog, daemon=True, name="watchdog").start()
         camera = None
-        while camera is None and not self.stop.is_set():
-            camera = self.open_camera()
-            if camera is None:
-                self.stop.wait(CAMERA_RETRY_SECONDS)
-        if camera is None:
-            self.shut_down()
-            return
-        import simplejpeg
-
         try:
             while not self.stop.is_set():
+                if camera is None:
+                    camera = self.open_camera()
+                    if camera is None:
+                        self.stop.wait(CAMERA_RETRY_SECONDS)
+                        continue
                 if time.monotonic() > self.want_until:
                     self.wanted.clear()
                     self.wanted.wait(1.0)
                     continue
                 started = time.monotonic()
-                frame = camera.capture_array("main")
-                # Picamera2's RGB888 is laid out B, G, R in memory.
-                jpeg = simplejpeg.encode_jpeg(frame, quality=self.args.quality, colorspace="BGR")
+                try:
+                    import simplejpeg
+                    self.capture_started = started
+                    frame = camera.capture_array("main")
+                    self.capture_started = None
+                    # Picamera2's RGB888 is laid out B, G, R in memory.
+                    jpeg = simplejpeg.encode_jpeg(frame, quality=self.args.quality, colorspace="BGR")
+                except Exception as err:  # noqa: BLE001  (reopen the camera rather than die)
+                    self.capture_started = None
+                    self.set_camera_error(f"the camera failed while running ({type(err).__name__}: {err})"[:300])
+                    self.close_camera(camera)
+                    camera = None
+                    self.stop.wait(CAMERA_RETRY_SECONDS)
+                    continue
                 self.client.publish(self.prefix + "frame", jpeg)
                 self.stop.wait(max(0.0, 1 / self.fps - (time.monotonic() - started)))
         finally:
             self.shut_down()
-            camera.stop()
-            camera.close()
+            self.close_camera(camera)
 
 
 def main() -> None:

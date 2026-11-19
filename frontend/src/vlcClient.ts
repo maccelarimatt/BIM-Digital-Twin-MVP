@@ -98,7 +98,13 @@ export interface VlcStatus {
   receivers: VlcReceiver[];
   position: VlcPosition;
   /** The last still request: available is null until one is made. */
-  camera: { url: string; online: boolean; available: boolean | null; error: string | null };
+  camera: {
+    url: string; online: boolean; available: boolean | null; error: string | null;
+    /** What the camera Pi reports about its camera, if it will not run (older servers omit it). */
+    fault?: string | null;
+    /** Under-voltage or throttling the camera Pi reports, if any. */
+    power_warning?: string | null;
+  };
   people: VlcPeople;
 }
 

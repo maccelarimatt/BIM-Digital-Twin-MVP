@@ -613,7 +613,10 @@ function refreshHardwareList(root: HTMLElement): void {
     const live = vlc.receivers.filter((r) => r.status === "live").length;
     rows.push(
       ["VLC wall receivers", live > 0, `${live} of 4 live via MQTT`],
-      ["VLC room camera", vlc.camera.online, vlc.camera.online ? "Online via MQTT" : "Offline"],
+      ["VLC room camera", vlc.camera.online && !vlc.camera.fault,
+        !vlc.camera.online ? "Offline"
+          : vlc.camera.fault ? `Pi connected, camera not working: ${vlc.camera.fault}`
+          : "Online via MQTT"],
     );
   }
   // Error strings come from the server, so build nodes rather than HTML.

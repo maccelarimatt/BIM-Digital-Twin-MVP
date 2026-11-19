@@ -99,15 +99,23 @@ class RoomCamera:
             self._error = None
             return self._frame, self._frame_at
 
+    def _reported(self, key: str) -> str | None:
+        """A field of an online camera Pi's info (the first that has one)."""
+        for device_id, up in self._online.items():
+            value = self._info.get(device_id, {}).get(key) if up else None
+            if value:
+                return str(value)
+        return None
+
     def _why_no_frame(self) -> str:
-        online = [d for d, up in self._online.items() if up]
-        if not online:
+        if not any(self._online.values()):
             return "The ceiling camera is offline."
-        faults = [self._info.get(d, {}).get("camera_error") for d in online]
-        faults = [f for f in faults if f]
-        if faults:
-            return f"The camera Pi is connected, but its camera did not start: {faults[0]}"
-        return "The ceiling camera sent no frame."
+        power = self._reported("power_warning")
+        power = f" The camera Pi reports {power}." if power else ""
+        fault = self._reported("camera_error")
+        if fault:
+            return f"The camera Pi is connected, but its camera is not working: {fault}.{power}"
+        return f"The ceiling camera sent no frame in {self.timeout:.0f} s.{power}"
 
     def status(self) -> dict:
         with self._ready:
@@ -117,6 +125,9 @@ class RoomCamera:
                 "online": online,
                 "available": None if not self._attempted else self._error is None,
                 "error": self._error,
+                # What the camera Pi itself reports, whether or not a page asked for frames.
+                "fault": self._reported("camera_error"),
+                "power_warning": self._reported("power_warning"),
                 "frame_age_seconds": round(age, 1) if age is not None else None}
 
 
