@@ -360,7 +360,7 @@ What the site does and how to use it:
 
 Pages (tabs along the top):
 - Overview: live temperature, barometric pressure and humidity from the
-  BME280 sensor, the Pi camera snapshot, total power draw, active stations,
+  BME280 sensor, total power draw, active stations,
   plugs online, a chart of the stations drawing the most power, and a
   hardware status list.
 - Assets & Plugs: one table of every powered asset and its Tasmota smart

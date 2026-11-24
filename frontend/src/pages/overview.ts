@@ -1,9 +1,8 @@
 /**
  * Overview page -- analytics dashboard.
  *
- * Every figure here is live or explicitly absent. Temperature, pressure,
- * humidity and the camera come from the host's hardware (see
- * pysim/sensors.py); workstation power comes from the smart plugs
+ * Every figure here is live or explicitly absent. Temperature, pressure
+ * and humidity come from the host's BME280 (see pysim/sensors.py); workstation power comes from the smart plugs
  * allocated to stations (see plugsClient.ts); the VLC room's figures
  * come from its ESPs and camera (see vlcClient.ts). Where no sensor is
  * attached or no reading has arrived, the card says so instead of
@@ -127,10 +126,6 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
           : "No readings from allocated plugs",
     },
     {
-      key: "lux", label: "Ambient luminescence", value: NO_VALUE,
-      status: "normal", sub: "No light sensor connected",
-    },
-    {
       key: "stations", label: "Active workstations",
       value: allocated.length ? `${active}/${allocated.length}` : NO_VALUE,
       status: offline ? "warning" : "normal",
@@ -227,19 +222,6 @@ export function mountOverviewPage(root: HTMLElement): void {
       </div>
 
       <div class="grid-2">
-        <section class="card chart-card">
-          <header class="card-header">
-            <div>
-              <h3>Luminescence levels</h3>
-              <div class="card-sub">Light sensor</div>
-            </div>
-            <span class="pill pill-neutral">No sensor</span>
-          </header>
-          <div class="chart-body">
-            <div class="empty-state">No light sensor connected</div>
-          </div>
-        </section>
-
         <section class="card">
           <header class="card-header">
             <div>
@@ -249,22 +231,6 @@ export function mountOverviewPage(root: HTMLElement): void {
             <span class="pill pill-neutral">Not connected</span>
           </header>
           <div class="empty-state">No lighting controllers connected</div>
-        </section>
-      </div>
-
-      <div class="grid-2">
-        <section class="card">
-          <header class="card-header">
-            <div>
-              <h3>Lab camera</h3>
-              <div class="card-sub" id="camera-sub">Raspberry Pi camera · stills</div>
-            </div>
-            <span class="pill pill-neutral" id="camera-pill">Offline</span>
-          </header>
-          <div class="camera-frame">
-            <img id="camera-img" alt="Live still from the lab camera" hidden>
-            <div class="camera-empty" id="camera-empty">No camera connected</div>
-          </div>
         </section>
 
         <section class="card">
@@ -282,7 +248,6 @@ export function mountOverviewPage(root: HTMLElement): void {
 
   installTemperatureChart(root);
   installPowerChart(root);
-  installCamera(root);
 
   // Canvas text is rasterised with whatever font is ready at draw time,
   // so charts drawn before Roboto Condensed arrives keep the fallback.
@@ -295,7 +260,6 @@ export function mountOverviewPage(root: HTMLElement): void {
     if (bme.available && bme.temperature_c !== undefined) recordTemperature(bme.temperature_c);
     refreshKpis(root);
     refreshTemperatureChart(root, t);
-    refreshCamera(root, t);
     refreshHardwareList(root);
   });
   onPlugs(() => {
@@ -534,76 +498,18 @@ function refreshPowerChart(root: HTMLElement): void {
 }
 
 // ---------------------------------------------------------------------
-// Camera + hardware status
+// Hardware status
 // ---------------------------------------------------------------------
-
-const CAMERA_REFRESH_MS = 1000;
-let cameraLive = false;
-let cameraTimer: number | undefined;
-let requestFrame: () => void = () => {};
-
-function installCamera(root: HTMLElement): void {
-  const img = root.querySelector<HTMLImageElement>("#camera-img")!;
-  const empty = root.querySelector<HTMLElement>("#camera-empty")!;
-
-  const schedule = (ms: number) => {
-    window.clearTimeout(cameraTimer);
-    cameraTimer = window.setTimeout(requestFrame, ms);
-  };
-
-  // Each frame is requested only after the previous one settles, so a
-  // slow link never builds a queue of in-flight snapshots.
-  requestFrame = () => {
-    if (!cameraLive) return;
-    if (document.hidden || root.offsetParent === null) {
-      schedule(CAMERA_REFRESH_MS);
-      return;
-    }
-    img.src = `/api/camera/snapshot.jpg?t=${Date.now()}`;
-  };
-
-  img.addEventListener("load", () => {
-    img.hidden = false;
-    empty.hidden = true;
-    schedule(CAMERA_REFRESH_MS);
-  });
-  img.addEventListener("error", () => schedule(CAMERA_REFRESH_MS * 3));
-}
-
-function refreshCamera(root: HTMLElement, t: Telemetry): void {
-  const cam = t.sensors.camera;
-  const pill = root.querySelector<HTMLElement>("#camera-pill")!;
-  const sub = root.querySelector<HTMLElement>("#camera-sub")!;
-  pill.className = `pill ${cam.available ? "pill-ok" : "pill-neutral"}`;
-  pill.textContent = cam.available ? "Live" : "Offline";
-  sub.textContent = cam.available
-    ? `Raspberry Pi camera · ${cam.model ?? "unknown"} · ~1 frame/s`
-    : "Raspberry Pi camera · stills";
-
-  if (cam.available && !cameraLive) {
-    cameraLive = true;
-    requestFrame();
-  } else if (!cam.available && cameraLive) {
-    cameraLive = false;
-    window.clearTimeout(cameraTimer);
-    root.querySelector<HTMLImageElement>("#camera-img")!.hidden = true;
-    root.querySelector<HTMLElement>("#camera-empty")!.hidden = false;
-  }
-}
 
 function refreshHardwareList(root: HTMLElement): void {
   const t = latestTelemetry();
   const bme = t.sensors.bme280;
-  const cam = t.sensors.camera;
   const s = latestPlugs();
   const plugs = s?.plugs ?? [];
   const online = plugs.filter((p) => p.online).length;
   const rows: [string, boolean, string][] = [
     ["BME280", bme.available,
       bme.available ? `${bme.chip} at ${bme.address} on I2C bus 1` : bme.error ?? "Not detected"],
-    ["Camera", cam.available,
-      cam.available ? `${cam.model} via picamera2` : cam.error ?? "Not detected"],
-    ["Light sensor", false, "Not detected"],
     ["Smart plugs", !!s?.available && online > 0,
       !s?.available ? s?.error ?? "Not available"
         : plugs.length ? `${online} of ${plugs.length} online via MQTT` : "Broker connected · no plugs yet"],

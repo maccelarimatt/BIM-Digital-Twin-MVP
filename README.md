@@ -337,15 +337,16 @@ Overview page shows live readings:
 - **BME280** on I2C bus 1 (address 0x76 or 0x77, auto-detected): temperature,
   barometric pressure and humidity. Wire VIN to 3.3V (pin 1), GND to pin 6,
   SDA to pin 3 and SCL to pin 5. A BMP280 also works, without humidity.
-- **Raspberry Pi camera** via picamera2, shown as a still refreshed about once a
-  second. The image is rotated 180° because the lab camera is mounted upside
-  down; set `TWIN_CAMERA_ROTATION=0` for an upright camera.
+
+The lab camera and light-level cards were removed from the Overview on 24
+November 2026, as neither is used. The server still answers
+`/api/camera/snapshot.jpg` from a Pi camera via picamera2 if one is attached.
 
 `./setup.sh` enables I2C and installs picamera2; reboot once afterwards. The
-server exposes `/api/telemetry` (JSON) and `/api/camera/snapshot.jpg`. Any
-sensor that is missing reports `available: false` and its cards show "—", so
-the site also runs on a machine with no hardware attached. No page shows invented values: there is no light sensor or lighting
-controller yet, so those cards say so.
+server exposes `/api/telemetry` (JSON). Any sensor that is missing reports
+`available: false` and its cards show "—", so the site also runs on a machine
+with no hardware attached. No page shows invented values: there is no
+lighting controller yet, so its card says so.
 
 ### Workstation power (smart plugs)
 
