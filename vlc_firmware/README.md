@@ -45,8 +45,8 @@ Everything the twin uses sits on J1.
 
 GPIO 15 is on ADC2, which the Wi-Fi radio also uses, so the old RIGHT channel
 lost samples whenever the board transmitted. Both inputs now on ADC1 can be
-sampled together by the ADC's own DMA clock. The north board has no RIGHT
-photodiode: leave GPIO 9 unconnected there (the twin already ignores it).
+sampled together by the ADC's own DMA clock. The north board's RIGHT
+photodiode was fitted on 23 Nov 2026; before that it had only a LEFT one.
 
 Keep each amplifier output between 0 and about 3.1 V (the ADC's range at
 12 dB attenuation); anything above 3.3 V damages the pin.

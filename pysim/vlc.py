@@ -48,9 +48,10 @@ MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
 STALE_SECONDS = 5
 
 # Room installation, as confirmed by the LightNet-Sense team (19 Oct 2026).
-# Wall receivers by station MAC. North has only its LEFT photodiode fitted.
+# Wall receivers by station MAC. North's RIGHT photodiode was added on
+# 23 Nov 2026; until then that board had only its LEFT one.
 RECEIVERS = {
-    "28:84:85:4f:1a:c0": {"wall": "North", "installed": ("left",)},
+    "28:84:85:4f:1a:c0": {"wall": "North", "installed": ("left", "right")},
     "28:84:85:4f:20:b4": {"wall": "East", "installed": ("left", "right")},
     "28:84:85:50:ab:b4": {"wall": "South", "installed": ("left", "right")},
     "28:84:85:4f:0e:00": {"wall": "West", "installed": ("left", "right")},

@@ -7,16 +7,16 @@
  * monitor. The mains supply comes in from a floor socket just outside the
  * room's west tarp, behind the desk: its cable runs under the tarp and
  * across the floor to the UPS, and power cables run from the UPS to the PC
- * and the monitor. A ring on the floor and a post up to the main power
- * socket's label mark the socket.
+ * and the monitor. A ring on the floor marks the socket.
  *
  * Everything is built in the room frame of data/vlcRoom.ts (metres; east
  * is -X, north +Z, up +Y, origin at the floor centre), so the same group
  * goes into the Room in 3D page and, turned with the room, into the lab
- * twin (vlcRoomInLab.ts). Positions and sizes are estimated from a photo
- * of the room (a camera model fitted to its columns, extinguisher and
- * corner), not measured: move DESK, PC, UPS and MAINS_SOCKET below to
- * correct them.
+ * twin (vlcRoomInLab.ts). The desk, monitor, keyboard and chair were
+ * placed from the calibrated ceiling camera (pysim/vlc_people.py) on
+ * 20 November 2026, good to about 5 cm; the PC and UPS under the desk are
+ * out of its sight and kept where they were relative to the desk. Move
+ * DESK, PC, UPS and MAINS_SOCKET below to correct them.
  *
  * update() follows the room's power chain (pysim/power_chain.py): cables
  * are green on mains, amber on UPS battery, red with no power and grey
@@ -30,17 +30,17 @@ import { areaStates, type VlcRoomDeviceId } from "./data/workstations";
 import type { PlugStatus, PowerSupply } from "./plugsClient";
 
 /** Desk top: front (east) edge, back (west) edge, centre along the room. */
-const DESK = { frontX: -0.65, backX: -0.05, z: -0.27, frontLength: 1.2, backLength: 0.6, height: 0.75 };
-const MONITOR = { x: -0.17, z: -0.3 };
-const PC = { x: -0.5, z: -0.78, width: 0.18, depth: 0.4, height: 0.38 };
-const UPS = { x: -0.4, z: 0.17, width: 0.15, depth: 0.38, height: 0.22 };
-const CHAIR = { x: -0.97, z: -0.05 };
+export const DESK = { frontX: -0.21, backX: 0.41, z: -0.31, frontLength: 1.4, backLength: 0.7, height: 0.75 };
+const MONITOR = { x: 0.32, z: -0.29 };
+const PC = { x: -0.06, z: -0.82, width: 0.18, depth: 0.4, height: 0.38 };
+const UPS = { x: 0.04, z: 0.13, width: 0.15, depth: 0.38, height: 0.22 };
+/** Where the chair stands until someone is seen sitting in it. */
+const CHAIR = { x: -0.45, z: -0.3 };
 /** The floor socket the mains plug sits in: on the floor just outside the
  * west tarp (which hangs at x = 1.91 to 2.06), level with the UPS. */
 const MAINS_SOCKET = { x: 2.3, z: UPS.z + 0.04 };
-/** The main power socket's label stands on a thin post this high over the
- * socket, clear of the tarp (2.33 m) so it can be seen from inside. */
-const MAINS_PIN_HEIGHT = 2.6;
+/** The main power socket's label floats just over the socket. */
+const MAINS_LABEL_HEIGHT = 0.35;
 /** Near the ceiling over the north half of the room, where the lights'
  * label stands. */
 const LIGHTS_LABEL = new THREE.Vector3(-0.76, 2.35, 1.47);
@@ -55,6 +55,9 @@ export const SUPPLY_COLOURS: Record<PowerSupply, number> = {
 export interface RoomDesk {
   /** Everything, in the room frame. */
   group: THREE.Group;
+  /** The office chair (a child of group), which follows whoever sits in it.
+   * It faces the desk (+X) with rotation.y = 0. */
+  chair: THREE.Group;
   /** Room-frame label positions, one per VLC room device. */
   anchors: Record<VlcRoomDeviceId, THREE.Vector3>;
   /** Follow the plugs and the power chain. */
@@ -93,7 +96,7 @@ export function buildRoomDesk(): RoomDesk {
   buildKeyboardAndMouse(group, box, add);
   const pcLed = buildPc(group, box, add);
   const upsLed = buildUps(group, box, add);
-  buildChair(group, box, add);
+  const chair = buildChair(group, box, add);
   const { led: plugLed, ring: socketRing } = buildSocket(group, box, add);
 
   // Cables, as runs of straight segments with rounded joints.
@@ -121,14 +124,14 @@ export function buildRoomDesk(): RoomDesk {
                   [upsBack, 0.08, s.z]]),
     pc: cable([[upsBack, 0.06, UPS.z - 0.04], [upsBack + 0.04, 0.02, UPS.z - 0.04],
                [upsBack + 0.04, 0.02, PC.z], [pcBack, 0.08, PC.z]]),
-    monitor: cable([[upsBack, 0.1, UPS.z], [DESK.backX - 0.06, 0.02, 0.0],
-                    [DESK.backX - 0.06, DESK.height - 0.02, 0.0],
+    monitor: cable([[upsBack, 0.1, UPS.z], [DESK.backX - 0.06, 0.02, DESK.z + 0.25],
+                    [DESK.backX - 0.06, DESK.height - 0.02, DESK.z + 0.25],
                     [DESK.backX - 0.06, DESK.height + 0.01, MONITOR.z],
                     [MONITOR.x + 0.06, DESK.height + 0.05, MONITOR.z]]),
   };
 
   const anchors: Record<VlcRoomDeviceId, THREE.Vector3> = {
-    vlc_mains: new THREE.Vector3(s.x, MAINS_PIN_HEIGHT + 0.08, s.z),
+    vlc_mains: new THREE.Vector3(s.x, MAINS_LABEL_HEIGHT, s.z),
     vlc_ups: new THREE.Vector3(UPS.x, UPS.height + 0.15, UPS.z),
     vlc_pc: new THREE.Vector3(PC.x, PC.height + 0.15, PC.z),
     vlc_monitor: new THREE.Vector3(MONITOR.x, DESK.height + 0.5, MONITOR.z),
@@ -143,6 +146,7 @@ export function buildRoomDesk(): RoomDesk {
 
   return {
     group,
+    chair,
     anchors,
     update(status) {
       const chain = status?.power_chain;
@@ -236,14 +240,14 @@ function buildMonitor(group: THREE.Group, box: Box, add: Add): { set(on: boolean
 }
 
 function buildKeyboardAndMouse(group: THREE.Group, box: Box, add: Add): void {
-  const keyboard = box(group, 0.14, 0.02, 0.44, PLASTIC, -0.43, DESK.height + 0.01, MONITOR.z + 0.03);
+  const keyboard = box(group, 0.14, 0.02, 0.44, PLASTIC, MONITOR.x - 0.23, DESK.height + 0.01, MONITOR.z + 0.05);
   const keys = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.12), new THREE.MeshStandardMaterial({
     map: keysTexture(), roughness: 0.7,
   }));
   keys.rotation.set(-Math.PI / 2, 0, Math.PI / 2);  // key rows run north-south
   keys.position.set(0, 0.0105, 0);
   keyboard.add(keys);
-  const mouse = add(group, new THREE.SphereGeometry(0.03, 16, 10), PLASTIC, -0.42, DESK.height + 0.008, 0.06);
+  const mouse = add(group, new THREE.SphereGeometry(0.03, 16, 10), PLASTIC, MONITOR.x - 0.32, DESK.height + 0.008, MONITOR.z + 0.31);
   mouse.scale.set(1.9, 0.6, 1.1);  // long axis east-west
 }
 
@@ -286,8 +290,8 @@ function buildUps(group: THREE.Group, box: Box, add: Add): THREE.MeshStandardMat
   return led;
 }
 
-/** An office chair facing west, to the desk. */
-function buildChair(group: THREE.Group, box: Box, add: Add): void {
+/** An office chair facing west (+X), to the desk. */
+function buildChair(group: THREE.Group, box: Box, add: Add): THREE.Group {
   const chair = new THREE.Group();
   chair.name = "vlc-chair";
   for (let i = 0; i < 5; i++) {
@@ -305,11 +309,12 @@ function buildChair(group: THREE.Group, box: Box, add: Add): void {
   back.scale.set(0.75, 1, 1.1);  // an oval about 0.3 m tall, 0.44 m wide
   chair.position.set(CHAIR.x, 0, CHAIR.z);
   group.add(chair);
+  return chair;
 }
 
 /** The floor socket behind the west tarp, its lid open, with the smart
  * plug standing in it, and a ring on the floor around it that takes the
- * mains cable's colour, with a post up to the main power socket's label. Returns the plug's light (blue on, red switched
+ * mains cable's colour. Returns the plug's light (blue on, red switched
  * off, dark not reporting) and the ring's material. */
 function buildSocket(group: THREE.Group, box: Box, add: Add):
     { led: THREE.MeshStandardMaterial; ring: THREE.MeshStandardMaterial } {
@@ -327,10 +332,6 @@ function buildSocket(group: THREE.Group, box: Box, add: Add):
   marker.rotation.x = -Math.PI / 2;
   marker.position.set(s.x, 0.004, s.z);
   group.add(marker);
-  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, MAINS_PIN_HEIGHT - 0.08, 8), ring);
-  post.name = "vlc-mains-feed";
-  post.position.set(s.x, 0.08 + (MAINS_PIN_HEIGHT - 0.08) / 2, s.z);
-  group.add(post);
   return { led, ring };
 }
 

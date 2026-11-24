@@ -8,6 +8,8 @@
  *     passes the position model's quality checks
  *   - the position model's standing marks on the floor
  *   - the light-sensing prediction, when live prediction is running
+ *   - the people the ceiling camera tracks; someone who settles by the
+ *     desk is sat in the chair, which moves to where they sit
  *   - the desk with its PC, UPS, monitor, keyboard, mouse and chair, the
  *     floor socket behind the west tarp that the mains supply comes in from
  *     and the cables between them (vlcRoomDesk.ts), coloured by the room's
@@ -29,7 +31,7 @@ import { onPlugs, type PlugStatus } from "../plugsClient";
 import { cameraFrameHtml, mountRoomCamera } from "../roomCamera";
 import { setStatusClass } from "../stationLayer";
 import { mountStationPanel } from "../stationPanel";
-import { buildRoomDesk, SUPPLY_COLOURS } from "../vlcRoomDesk";
+import { buildRoomDesk, DESK, SUPPLY_COLOURS } from "../vlcRoomDesk";
 import { bootViewer, CSS2DObject, type ViewerHandles } from "../viewer";
 import {
   channelUsable,
@@ -41,6 +43,7 @@ import {
   vlcUnreachable,
   type VlcMark,
   type VlcStatus,
+  type VlcTrack,
 } from "../vlcClient";
 
 const COLOURS = {
@@ -53,23 +56,58 @@ const COLOURS = {
   camera: 0xf97316,
 };
 
-/** A blocky standing figure (about 1.7 m), facing north (+Z). */
-function blockFigure(material: THREE.Material): THREE.Group {
+/** A blocky figure (about 1.7 m standing), facing north (+Z), that can
+ * stand or sit (on a seat 0.5 m high centred on its origin, arms forward
+ * to a desk). */
+function blockFigure(material: THREE.Material): { figure: THREE.Group; setSeated(seated: boolean): void } {
   const figure = new THREE.Group();
-  const block = (w: number, h: number, d: number, x: number, y: number) => {
+  const standing = new THREE.Group();
+  const seated = new THREE.Group();
+  const block = (to: THREE.Group, w: number, h: number, d: number, x: number, y: number, z = 0) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
-    mesh.position.set(x, y, 0);
+    mesh.position.set(x, y, z);
     mesh.castShadow = true;
-    figure.add(mesh);
+    to.add(mesh);
   };
-  block(0.13, 0.8, 0.16, -0.085, 0.4);   // legs
-  block(0.13, 0.8, 0.16, 0.085, 0.4);
-  block(0.38, 0.6, 0.22, 0, 1.1);        // torso
-  block(0.1, 0.6, 0.13, -0.25, 1.1);     // arms
-  block(0.1, 0.6, 0.13, 0.25, 1.1);
-  block(0.24, 0.24, 0.24, 0, 1.55);      // head
-  return figure;
+  for (const side of [-1, 1]) {
+    block(standing, 0.13, 0.8, 0.16, side * 0.085, 0.4);          // leg
+    block(standing, 0.1, 0.6, 0.13, side * 0.25, 1.1);            // arm
+    block(seated, 0.13, 0.14, 0.46, side * 0.085, 0.58, 0.12);    // thigh
+    block(seated, 0.12, 0.52, 0.14, side * 0.085, 0.26, 0.31);    // shin
+    block(seated, 0.1, 0.34, 0.13, side * 0.25, 1.0, -0.06);      // upper arm
+    block(seated, 0.09, 0.09, 0.34, side * 0.23, 0.82, 0.1);      // forearm
+  }
+  block(standing, 0.38, 0.6, 0.22, 0, 1.1);         // torso
+  block(standing, 0.24, 0.24, 0.24, 0, 1.55);       // head
+  block(seated, 0.38, 0.58, 0.22, 0, 0.93, -0.08);  // torso
+  block(seated, 0.24, 0.24, 0.24, 0, 1.36, -0.06);  // head
+  seated.visible = false;
+  figure.add(standing, seated);
+  return {
+    figure,
+    setSeated(on) {
+      standing.visible = !on;
+      seated.visible = on;
+    },
+  };
 }
+
+/** Sitting: a track that has stayed put this long in the chair's area in
+ * front of the desk is sat in the chair. */
+const SIT_AFTER_SECONDS = 2.5;
+/** It stands up once it is this far from where it sat down. */
+const STAND_DISTANCE = 0.35;
+/** The chair's area: in front of the desk's long (east) edge. */
+const SEAT_AREA = {
+  x: [DESK.frontX - 0.8, DESK.frontX + 0.1],
+  z: [DESK.z - DESK.frontLength / 2 - 0.15, DESK.z + DESK.frontLength / 2 + 0.15],
+};
+/** Seat centre limits, so the chair never runs into the desk. */
+const SEAT_LIMITS = {
+  x: [DESK.frontX - 0.6, DESK.frontX - 0.22],
+  z: [DESK.z - DESK.frontLength / 2 + 0.2, DESK.z + DESK.frontLength / 2 - 0.2],
+};
+const clamp = (v: number, [lo, hi]: number[]) => Math.min(hi, Math.max(lo, v));
 
 /** Marks a figure's front: a nose on the head and an arrow on the floor,
  * both pointing +Z. Hidden while the heading is unknown. */
@@ -91,6 +129,16 @@ function facingMarker(material: THREE.Material): THREE.Group {
 }
 const TOGGLES_KEY = "room.toggles";
 
+/** The kinds of label in the room view, each switched on its own. */
+const LABEL_KINDS = [
+  ["diodes", "Photodiodes (BPW34)"],
+  ["plugs", "Plugs and power"],
+  ["marks", "Standing marks"],
+  ["people", "Tracked people"],
+] as const;
+type LabelKind = (typeof LABEL_KINDS)[number][0];
+type LabelToggles = Record<LabelKind, boolean>;
+
 let mounted = false;
 
 export async function mountRoomPage(root: HTMLElement): Promise<void> {
@@ -100,7 +148,31 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
   const toggles = loadToggles();
   root.classList.add("page-twin", "page-room");
   root.innerHTML = `
-    <div id="viewer"></div>
+    <div id="viewer">
+      <div class="label-filter room-label-filter">
+        <button class="label-filter-toggle" type="button" aria-expanded="false"
+                aria-controls="room-label-menu">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z" />
+            <circle cx="8" cy="8" r="2" />
+          </svg>
+          <span>Labels</span>
+          <span class="label-filter-summary">All</span>
+          <svg class="label-filter-chevron" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2.5 4.25 6 7.75l3.5-3.5" />
+          </svg>
+        </button>
+        <div class="label-filter-menu" id="room-label-menu" role="group"
+             aria-label="Label visibility" hidden>
+          <div class="station-legend-title">Label visibility</div>
+          ${LABEL_KINDS.map(([kind, text]) => `
+            <label class="label-filter-row room-label-row">
+              <input type="checkbox" data-label="${kind}" ${toggles.labels[kind] ? "checked" : ""}>
+              <span>${text}</span>
+            </label>`).join("")}
+        </div>
+      </div>
+    </div>
     <aside id="twin-info">
       <header>
         <div>
@@ -145,7 +217,6 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
       </section>
       <section class="info-block room-toggles">
         <label><input type="checkbox" data-toggle="ceiling" ${toggles.ceiling ? "checked" : ""}> Show ceiling</label>
-        <label><input type="checkbox" data-toggle="labels" ${toggles.labels ? "checked" : ""}> Show labels</label>
       </section>
       <section class="info-block">
         <div class="info-row"><span class="info-key">Source</span><span class="info-val"><code>models/vlc-room.glb</code></span></div>
@@ -167,17 +238,24 @@ export async function mountRoomPage(root: HTMLElement): Promise<void> {
   const viewerEl = root.querySelector<HTMLElement>("#viewer")!;
   const handles = await bootViewer(viewerEl);
   const { ceiling } = await loadRoom(handles);
-  const overlay = buildOverlay(handles.overlayGroup);
   const devices = mountDevices(root, handles);
+  const overlay = buildOverlay(handles.overlayGroup, devices.chair);
 
+  const filter = root.querySelector<HTMLElement>(".room-label-filter")!;
   const apply = () => {
     const t = readToggles(root);
     for (const obj of ceiling) obj.visible = t.ceiling;
     overlay.setLabels(t.labels);
-    devices.setLabels(t.labels);
+    devices.setLabels(t.labels.plugs);
+    const shown = LABEL_KINDS.filter(([kind]) => t.labels[kind]).length;
+    filter.querySelector(".label-filter-summary")!.textContent =
+      shown === LABEL_KINDS.length ? "All" : shown === 0 ? "None" : `${shown} of ${LABEL_KINDS.length}`;
+    filter.classList.toggle("filtered", shown < LABEL_KINDS.length);
     try { localStorage.setItem(TOGGLES_KEY, JSON.stringify(t)); } catch { /* not remembered */ }
   };
   root.querySelector(".room-toggles")!.addEventListener("change", apply);
+  filter.addEventListener("change", apply);
+  mountLabelMenu(filter);
   apply();
 
   onVlc((s) => {
@@ -193,20 +271,55 @@ function legendRow(colour: number, label: string): string {
     <span>${label}</span><span></span></div>`;
 }
 
-interface Toggles { ceiling: boolean; labels: boolean }
+interface Toggles { ceiling: boolean; labels: LabelToggles }
 
 function loadToggles(): Toggles {
-  const fallback = { ceiling: false, labels: true };
+  const all = Object.fromEntries(LABEL_KINDS.map(([kind]) => [kind, true])) as LabelToggles;
   try {
-    return { ...fallback, ...JSON.parse(localStorage.getItem(TOGGLES_KEY) ?? "{}") };
+    const saved = JSON.parse(localStorage.getItem(TOGGLES_KEY) ?? "{}");
+    // Older pages saved one switch for every label.
+    const labels = typeof saved.labels === "boolean"
+      ? Object.fromEntries(LABEL_KINDS.map(([kind]) => [kind, saved.labels])) as LabelToggles
+      : { ...all, ...(saved.labels ?? {}) };
+    return { ceiling: saved.ceiling === true, labels };
   } catch {
-    return fallback;
+    return { ceiling: false, labels: all };
   }
 }
 
 function readToggles(root: HTMLElement): Toggles {
-  const on = (name: string) => root.querySelector<HTMLInputElement>(`[data-toggle='${name}']`)!.checked;
-  return { ceiling: on("ceiling"), labels: on("labels") };
+  const on = (selector: string) => root.querySelector<HTMLInputElement>(selector)!.checked;
+  return {
+    ceiling: on("[data-toggle='ceiling']"),
+    labels: Object.fromEntries(LABEL_KINDS.map(([kind]) => [kind, on(`[data-label='${kind}']`)])) as LabelToggles,
+  };
+}
+
+/** Open and close the floating label menu (as on the lab twin page). */
+function mountLabelMenu(section: HTMLElement): void {
+  const toggle = section.querySelector<HTMLButtonElement>(".label-filter-toggle")!;
+  const menu = section.querySelector<HTMLElement>(".label-filter-menu")!;
+  const setOpen = (open: boolean) => {
+    menu.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    section.classList.toggle("open", open);
+  };
+  toggle.addEventListener("click", () => setOpen(!section.classList.contains("open")));
+  // Close on a click anywhere else (capture phase: the 3D labels stop
+  // their clicks from bubbling), or on Escape.
+  document.addEventListener("pointerdown", (e) => {
+    if (!menu.hidden && !section.contains(e.target as Node)) setOpen(false);
+  }, true);
+  section.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !menu.hidden) {
+      setOpen(false);
+      toggle.focus();
+    }
+  });
+  // Keep clicks, drags and scrolls here from moving the 3D camera.
+  for (const eventName of ["pointerdown", "pointerup", "dblclick", "wheel"]) {
+    section.addEventListener(eventName, (event) => event.stopPropagation());
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -255,6 +368,8 @@ async function loadRoom(handles: ViewerHandles): Promise<{ ceiling: THREE.Object
 
 interface Devices {
   setLabels(on: boolean): void;
+  /** The desk's chair, which camera-tracked people sit in. */
+  chair: THREE.Group;
 }
 
 /** The desk and its components, their labels and the sidebar's power
@@ -316,6 +431,7 @@ function mountDevices(root: HTMLElement, handles: ViewerHandles): Devices {
   onPlugs(update);
 
   return {
+    chair: desk.chair,
     setLabels(on) {
       for (const m of markers.values()) m.object.visible = on;
     },
@@ -355,7 +471,7 @@ function renderPower(root: HTMLElement, s: PlugStatus | null): void {
 
 interface Overlay {
   update(s: VlcStatus): void;
-  setLabels(on: boolean): void;
+  setLabels(on: LabelToggles): void;
 }
 
 function label(text: string, cls: string): CSS2DObject {
@@ -365,15 +481,15 @@ function label(text: string, cls: string): CSS2DObject {
   return new CSS2DObject(el);
 }
 
-function buildOverlay(group: THREE.Group): Overlay {
-  const labels: CSS2DObject[] = [];
-  const addLabel = (parent: THREE.Object3D, obj: CSS2DObject, y: number) => {
+function buildOverlay(group: THREE.Group, chair: THREE.Group): Overlay {
+  const labels: { kind: "diodes" | "marks" | null; obj: CSS2DObject }[] = [];
+  const addLabel = (parent: THREE.Object3D, obj: CSS2DObject, y: number, kind: "diodes" | "marks" | null) => {
     obj.position.set(0, y, 0);
     parent.add(obj);
-    labels.push(obj);
+    labels.push({ kind, obj });
     return obj;
   };
-  let labelsOn = true;
+  let shown: LabelToggles = { diodes: true, plugs: true, marks: true, people: true };
 
   // Photodiodes.
   const diodes = new Map<string, { mat: THREE.MeshStandardMaterial; text: CSS2DObject; base: string }>();
@@ -382,7 +498,7 @@ function buildOverlay(group: THREE.Group): Overlay {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.09), mat);
     mesh.position.set(...pd.position);
     group.add(mesh);
-    diodes.set(key, { mat, text: addLabel(mesh, label(pd.label, "vlc-label-pd"), 0.14), base: pd.label });
+    diodes.set(key, { mat, text: addLabel(mesh, label(pd.label, "vlc-label-pd"), 0.14, "diodes"), base: pd.label });
   }
 
   // Standing marks, built when the server first lists them.
@@ -404,8 +520,8 @@ function buildOverlay(group: THREE.Group): Overlay {
       const holder = new THREE.Object3D();
       holder.position.set(m.x, 0, m.z);
       marks.add(holder);
-      const text = addLabel(holder, label(m.label, "vlc-label-mark"), 0.05);
-      text.visible = labelsOn;
+      const text = addLabel(holder, label(m.label, "vlc-label-mark"), 0.05, "marks");
+      text.visible = shown.marks;
     }
   };
 
@@ -422,14 +538,21 @@ function buildOverlay(group: THREE.Group): Overlay {
   halo.rotation.x = -Math.PI / 2;
   halo.position.y = 0.02;
   figure.add(halo);
-  const figureText = addLabel(figure, label("", "vlc-label-pred"), 1.75);
+  const figureText = addLabel(figure, label("", "vlc-label-pred"), 1.75, null);
   figure.visible = false;
   group.add(figure);
 
   // Camera-tracked people: one block figure per confirmed track.
   const cameraPeople = new Map<string, {
     figure: THREE.Group; facing: THREE.Group; text: CSS2DObject; mat: THREE.MeshStandardMaterial;
+    setSeated(on: boolean): void;
   }>();
+  // Who sits in the chair, and where they sat down.
+  let sitter: { id: string; x: number; z: number } | null = null;
+  const sitsDown = (t: VlcTrack) =>
+    (t.stillSeconds ?? 0) >= SIT_AFTER_SECONDS
+    && t.position.x >= SEAT_AREA.x[0] && t.position.x <= SEAT_AREA.x[1]
+    && t.position.z >= SEAT_AREA.z[0] && t.position.z <= SEAT_AREA.z[1];
   const updateCameraPeople = (s: VlcStatus) => {
     const tracks = s.people?.tracks ?? [];
     const live = new Set(tracks.map((t) => t.id));
@@ -440,28 +563,52 @@ function buildOverlay(group: THREE.Group): Overlay {
         cameraPeople.delete(id);
       }
     }
+    // One person at a time sits in the chair; they stand once they move away.
+    if (sitter) {
+      const t = tracks.find((tr) => tr.id === sitter!.id);
+      if (!t || Math.hypot(t.position.x - sitter.x, t.position.z - sitter.z) > STAND_DISTANCE) sitter = null;
+    }
+    if (!sitter) {
+      const t = tracks.find(sitsDown);
+      if (t) {
+        sitter = { id: t.id, x: t.position.x, z: t.position.z };
+        // The chair rolls to where they sit, facing the desk.
+        chair.position.set(clamp(t.position.x, SEAT_LIMITS.x), 0, clamp(t.position.z, SEAT_LIMITS.z));
+        chair.rotation.y = 0;
+      }
+    }
     for (const track of tracks) {
       let entry = cameraPeople.get(track.id);
       if (!entry) {
         const mat = new THREE.MeshStandardMaterial({ color: COLOURS.camera, transparent: true });
-        const fig = blockFigure(mat);
+        const { figure: fig, setSeated } = blockFigure(mat);
         const facing = facingMarker(new THREE.MeshBasicMaterial({ color: COLOURS.camera, side: THREE.DoubleSide }));
         fig.add(facing);
         const text = label("", "vlc-label-camera");
         text.position.set(0, 1.85, 0);
         fig.add(text);
         group.add(fig);
-        entry = { figure: fig, facing, text, mat };
+        entry = { figure: fig, facing, text, mat, setSeated };
         cameraPeople.set(track.id, entry);
       }
-      entry.figure.position.set(track.position.x, 0, track.position.z);
-      entry.figure.rotation.y = track.heading?.rotationY ?? 0;
-      entry.facing.visible = track.heading !== null;
+      const seated = sitter?.id === track.id;
+      entry.setSeated(seated);
+      if (seated) {
+        // In the chair, facing the desk (west, +X).
+        entry.figure.position.set(chair.position.x, 0, chair.position.z);
+        entry.figure.rotation.y = Math.PI / 2;
+      } else {
+        entry.figure.position.set(track.position.x, 0, track.position.z);
+        entry.figure.rotation.y = track.heading?.rotationY ?? 0;
+      }
+      entry.facing.visible = track.heading !== null && !seated;
+      entry.text.position.y = seated ? 1.65 : 1.85;
       // An occluded (predicted, not seen this frame) track fades.
       entry.mat.opacity = track.visibility === "observed" ? 1 : 0.4;
-      entry.text.visible = labelsOn;
+      entry.text.visible = shown.people;
       entry.text.element.textContent = `Camera · ${track.id.replace("person-", "person ")}`
         + (track.heading ? ` · facing ${headingText(track.heading).split(" · ")[0]}` : "")
+        + (seated ? " · sitting at the desk" : "")
         + (track.visibility === "observed" ? "" : " (not seen)");
     }
   };
@@ -496,9 +643,9 @@ function buildOverlay(group: THREE.Group): Overlay {
       }
     },
     setLabels(on) {
-      labelsOn = on;
-      for (const l of labels) l.visible = on;
-      for (const entry of cameraPeople.values()) entry.text.visible = on;
+      shown = on;
+      for (const l of labels) if (l.kind) l.obj.visible = on[l.kind];
+      for (const entry of cameraPeople.values()) entry.text.visible = on.people;
       // The prediction keeps its label: it is the point of the view.
       figureText.visible = figure.visible;
     },

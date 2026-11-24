@@ -1049,6 +1049,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 .label-filter-row input { margin: 0; accent-color: var(--accent); }
 .label-filter-children { padding-left: 22px; }
+/* Room view: a checkbox and a name per kind of label. */
+.room-label-row { grid-template-columns: auto minmax(0, 1fr); color: var(--text); }
 .label-filter-count { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .label-filter-online-dot {
   width: 7px;

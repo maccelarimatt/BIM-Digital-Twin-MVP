@@ -129,6 +129,8 @@ export interface VlcTrack {
   fromFeet: boolean;
   /** Which way the person faces; null until they have walked. */
   heading: VlcHeading | null;
+  /** How long the track has stayed within about 0.25 m (absent from older servers). */
+  stillSeconds?: number;
 }
 
 export interface VlcHeading {

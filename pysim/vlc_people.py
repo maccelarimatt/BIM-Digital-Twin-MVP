@@ -11,18 +11,34 @@ our own calibration (CameraCalibration below).
      comes, fisheye and all: the calibrated lens model gives every pixel its
      viewing ray in the room, so nothing is resampled or cropped at the
      edges. Only pixels looking into the room (floor to head height) count.
-  2. It is compared with an empty-room camera reference. A robust global
-     colour offset absorbs small exposure changes; shadow-like darkening
-     cannot seed a person, and two-threshold connectivity plus morphology
-     keeps whole bodies together.
-  3. Each person is placed on the floor. Near the camera, the ray through
+  2. It is compared with a background that starts as the empty-room camera
+     reference. A robust global colour offset absorbs small exposure
+     changes; shadow-like darkening cannot seed a person, and two-threshold
+     connectivity plus morphology keeps whole bodies together. The monitor
+     screen is ignored (its picture changes by itself).
+  3. The background keeps up with the room. Pixels with nobody on them
+     drift slowly towards each new frame (lighting), and anything that
+     differs from the background but has not moved for a while and is not
+     a tracked person (a chair or cable moved since the reference, a mug
+     left on the desk) is folded into it. A new track only starts from a
+     silhouette that is moving, since nobody appears in the room without
+     walking in; a tracked person who sits still keeps their track.
+  4. Each person is placed on the floor. Near the camera, the ray through
      the silhouette's distance-weighted core is cut at an effective body
      height of 1.2 m. Further out, where the camera sees people from the
      side, the feet (the silhouette's end nearest the camera) take over,
      which also places someone whose head is cut off by the frame edge.
-  4. Constant-velocity Kalman tracks are confirmed over two frames and
-     dropped after three frames of clear absence.
-  5. Each track's heading is the direction it walks. Standing still close
+  5. The room is used by one person at a time (PersonConfig.single_person),
+     so at most one track is kept: it follows the silhouette nearest to
+     where the person was, and every other silhouette is taken for
+     something moved in the room. If the followed silhouette stops dead
+     while another moves (the person left the chair behind), the moving one
+     takes over. A constant-velocity Kalman track is confirmed once it has
+     moved over several stills and dropped after three frames of absence
+     (or six seconds unseen, whatever else is going on). Each reports how long it
+     has stayed within a small circle (stillSeconds), which the room page
+     uses to sit someone who has settled by the desk in the chair.
+  6. Each track's heading is the direction it walks. Standing still close
      under the camera, where a body is seen from above, the shoulder line
      refines it (facing is across the shoulders; the walking direction
      settles which way). Otherwise the last heading is held, with its age.
@@ -82,23 +98,27 @@ class CameraCalibration:
     in the room frame (west +X, up +Y, north +Z, metres, origin at the floor
     centre; the light-sensing marks use the same frame).
 
-    Fitted on 29 October 2026 to a still of the empty room, against the room
-    model's geometry: the two taped marks, the fire extinguisher, the
-    north-east floor corner and the traced bases of the east and north walls
-    (2.1 px RMS). The two concrete columns, left out of the fit, land on
-    their model positions. The camera hangs 2.24 m above the floor, 0.35 m
-    east and 0.43 m south of the room centre, tilted 8 degrees from straight
-    down. Refit if the camera is moved or re-aimed.
+    The lens (focal length, centre, distortion) was fitted on 29 October
+    2026 to a still of the empty room. The camera turned by about 70
+    degrees when its ribbon was reseated on 19 November, so its pose was
+    refitted on 20 November 2026, with the lens kept, against the room
+    model: the north-east floor corner, the fire extinguisher, the traced
+    bases of the east and north walls and the two concrete columns (their
+    centre lines and the floor edge nearest the camera). The camera hangs
+    2.30 m above the floor, 0.16 m east and 0.34 m south of the room
+    centre, tilted 8.5 degrees from straight down. Refit if the camera is
+    moved or re-aimed (the tracker reports a moved view against its
+    reference, but not against this pose).
     """
-    name: str = "2026-10-29"
+    name: str = "2026-11-20"
     width: int = 960
     height: int = 720
     focal: float = 354.31
     centre: tuple[float, float] = (506.10, 328.80)
     distortion: tuple[float, float, float, float] = (0.02118, 0.0, 0.0, 0.0)
     # Room to camera: Rodrigues rotation and translation.
-    rotation: tuple[float, float, float] = (-1.31913, -1.20920, 1.32264)
-    translation: tuple[float, float, float] = (-0.54930, 0.62176, 2.15393)
+    rotation: tuple[float, float, float] = (-1.60276, -0.61278, 0.42780)
+    translation: tuple[float, float, float] = (-0.39489, 0.48506, 2.24967)
 
 
 class CameraModel:
@@ -160,6 +180,28 @@ class CameraModel:
             self._room_mask = inside
         return self._room_mask
 
+    def project(self, points) -> np.ndarray:
+        """Pixel positions of room-frame points (N x 3)."""
+        c = self.calibration
+        intrinsic = np.array([[c.focal, 0, c.centre[0]], [0, c.focal, c.centre[1]], [0, 0, 1]])
+        pixels, _ = cv2.fisheye.projectPoints(
+            np.asarray(points, np.float64).reshape(-1, 1, 3), np.array(c.rotation, np.float64),
+            np.array(c.translation, np.float64), intrinsic, np.array(c.distortion, np.float64))
+        return pixels.reshape(-1, 2)
+
+    def ignore_mask(self, shape, boxes) -> np.ndarray:
+        """Pixels showing any of the room-frame boxes ((x0, x1), (y0, y1),
+        (z0, z1)), slightly widened."""
+        height, width = shape[:2]
+        scale = width / self.calibration.width
+        mask = np.zeros((height, width), np.uint8)
+        for (x0, x1), (y0, y1), (z0, z1) in boxes:
+            corners = np.array([[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)])
+            hull = cv2.convexHull((self.project(corners) * scale).astype(np.float32)).astype(np.int32)
+            cv2.fillConvexPoly(mask, hull, 1)
+        grow = max(3, int(round(8 * scale)) | 1)
+        return cv2.dilate(mask, np.ones((grow, grow), np.uint8)).astype(bool)
+
 
 # ---------------------------------------------------------------------------
 # Floor position and body axis
@@ -183,12 +225,53 @@ class PersonConfig:
     body_axis_within: float = 0.9
     # Shoulder width over body depth, seen from above, for a usable axis.
     body_axis_elongation: float = 1.3
+    # The room is used by one person at a time: track at most one, and treat
+    # every other silhouette as something moved in the room (it joins the
+    # background once it settles). False tracks several people.
+    single_person: bool = True
+    # One person: if the tracked silhouette has been wholly still this long
+    # while another is moving, the moving one is the person.
+    switch_after_seconds: float = 8.0
     maximum_people: int = 10
     miss_confirmation_frames: int = 3
     stale_seconds: float = 3.0
     difference_threshold: float = 25.0
     minimum_area_fraction: float = 0.0015
     maximum_area_fraction: float = 0.16
+    # Room-frame boxes whose pixels are never a person: the monitor's
+    # screen, whose picture changes by itself (see frontend/src/vlcRoomDesk.ts;
+    # placed from the camera on 20 November 2026).
+    ignore_boxes: tuple = (((0.26, 0.40), (0.82, 1.22), (-0.60, 0.04)),)
+    # A pixel has moved when it changes this much from the previous still.
+    motion_threshold: float = 18.0
+    # A new track needs this share of its silhouette to have moved within
+    # the last motion_window seconds.
+    motion_window: float = 2.0
+    moving_fraction: float = 0.03
+    # A track is confirmed once its silhouette has moved between stills this
+    # many times (a person walking in), so an object that changes once (set
+    # down, knocked) never becomes a person. Until then it is dropped after
+    # unconfirmed_idle_seconds without moving.
+    confirm_moves: int = 3
+    unconfirmed_idle_seconds: float = 4.0
+    # A track hidden in a merged silhouette is kept this long.
+    merge_hold_seconds: float = 4.0
+    # Whatever the frames say, a track not seen for this long ends.
+    max_unseen_seconds: float = 6.0
+    # Untracked foreground that has not moved for this long joins the background.
+    absorb_after_seconds: float = 15.0
+    # A track whose silhouette has not moved at all for this long is an
+    # object it latched onto (a chair rolled back as someone stood up), not
+    # a person: it joins the background and the track ends.
+    parked_after_seconds: float = 120.0
+    # Share of a silhouette that must be still for those two rules.
+    still_fraction: float = 0.97
+    # Background pixels with nobody on them follow each frame this much (lighting drift).
+    background_rate: float = 0.02
+    # A whole-scene change that stays still this long becomes the new background.
+    rebaseline_after_seconds: float = 10.0
+    # A track is still while it stays within this radius.
+    still_radius: float = 0.25
 
 
 def locate_person(region: np.ndarray, origin: tuple[int, int], cropped: bool,
@@ -292,6 +375,8 @@ class _Track:
         self.filter.statePost = np.array([[p["x"]], [p["z"]], [0.], [0.]], np.float32)
         self.last_seen = self.updated = now
         self.hits = 1
+        self.moves = int(candidate.get("movingNow", True))
+        self.last_moved = now
         self.missed_frames = 0
         self.candidate = candidate
         self.observed = True
@@ -299,8 +384,18 @@ class _Track:
         self.heading: np.ndarray | None = None
         self.heading_source: str | None = None
         self.heading_at: float | None = None
+        # Where and since when the track has stayed within still_radius.
+        self.still_at = np.array([p["x"], p["z"]])
+        self.still_since = now
+
+    def confirmed(self, moves_needed: int) -> bool:
+        return self.hits >= 2 and self.moves >= moves_needed
 
     def predict(self, now):
+        if now - self.last_seen > 1.0:
+            # Unseen: assume it stopped where it was last seen, rather than
+            # coasting on (out of the room, as phantoms used to).
+            self.filter.statePost[2:] = 0
         dt = max(.001, min(now - self.updated, 3.))
         self.filter.transitionMatrix = np.array(
             [[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]], np.float32)
@@ -310,16 +405,21 @@ class _Track:
         self.updated = now
         self.observed = False
 
-    def correct(self, candidate, now):
+    def correct(self, candidate, now, still_radius=0.25):
         p = candidate["position"]
         self.filter.correct(np.array([[p["x"]], [p["z"]]], np.float32))
         self.candidate = candidate
         self.last_seen = now
         self.hits += 1
+        if candidate.get("movingNow", True):
+            self.moves += 1
+            self.last_moved = now
         self.missed_frames = 0
         self.observed = True
         state = self.filter.statePost[:2, 0]
         self.history.append((now, float(state[0]), float(state[1])))
+        if np.linalg.norm(state - self.still_at) > still_radius:
+            self.still_at, self.still_since = state.astype(np.float64).copy(), now
         self._update_heading(candidate, now)
 
     def _turn_to(self, direction, source, now, weight):
@@ -352,6 +452,7 @@ class _Track:
                 "visibility": "observed" if self.observed else "occluded",
                 "lastSeenAt": self.last_seen, "missedFrames": self.missed_frames,
                 "fromFeet": self.candidate["footWeight"] >= 0.5,
+                "stillSeconds": round(self.last_seen - self.still_since, 1),
                 "heading": None if self.heading is None else _heading_json(
                     self.heading, self.heading_source, self.updated - self.heading_at)}
 
@@ -371,10 +472,14 @@ class PersonDetector:
         self.path = Path(reference_path)
         self._lock = threading.RLock()
         self._tracks: list[_Track] = []
-        self._merged: list[tuple] = []
         self._next_id = 1
         self._last_frame: float | None = None
         self._reference = None
+        self._background: np.ndarray | None = None
+        self._previous: np.ndarray | None = None
+        self._last_motion: np.ndarray | None = None
+        self._scene_change_since: float | None = None
+        self._ignore: np.ndarray | None = None
         self._metadata: dict = {}
         self._signature = None
         self._orb = cv2.ORB_create(nfeatures=400)
@@ -390,7 +495,7 @@ class PersonDetector:
                           "reason": reason, "tracks": tracks or []}
 
     def _confirmed_tracks(self):
-        result = [track.serialise() for track in self._tracks if track.hits >= 2]
+        result = [track.serialise() for track in self._tracks if track.confirmed(self.config.confirm_moves)]
         for track in result:
             p = track["position"]
             p["x"] = float(np.clip(p["x"], -self.config.room_width / 2, self.config.room_width / 2))
@@ -420,29 +525,85 @@ class PersonDetector:
 
     # -- association ----------------------------------------------------------
 
-    def _update_tracks(self, candidates, ambiguous, now):
+    def _update_single(self, candidates, ambiguous, now, absorb):
+        """One person in the room: follow one silhouette, the nearest to
+        where they were; anything else is the room, not a person."""
+        cfg = self.config
+        moves = cfg.confirm_moves
+        track = self._tracks[0] if self._tracks else None
+        chosen = None
+        if track is not None:
+            track.predict(now)
+            predicted = track.filter.statePost[:2, 0]
+            gate = .6 + 2.5 * (now - track.last_seen)
+            distances = [np.linalg.norm(predicted - [c["position"]["x"], c["position"]["z"]]) for c in candidates]
+            near = [i for i, d in enumerate(distances) if d <= gate]
+            if near:
+                chosen = candidates[min(near, key=lambda i: distances[i])]
+            others_moving = [c for c in candidates if c is not chosen and c["movingNow"]]
+            if chosen is not None and chosen["stillFor"] >= cfg.parked_after_seconds:
+                # Followed something that never moves: not a person.
+                absorb.append(chosen["region"])
+                track = chosen = None
+            elif ((chosen is None or chosen["stillFor"] >= cfg.switch_after_seconds)
+                  and others_moving and track.confirmed(moves)):
+                # Latched onto the chair (say) while the person walked off.
+                track = chosen = None
+            elif chosen is not None:
+                track.correct(chosen, now, cfg.still_radius)
+            else:
+                track.missed_frames += 1
+            half_x = cfg.room_width / 2 + cfg.room_margin
+            half_z = cfg.room_depth / 2 + cfg.room_margin
+            if track is not None and (
+                    track.missed_frames >= cfg.miss_confirmation_frames
+                    or now - track.last_seen >= cfg.max_unseen_seconds
+                    or (not track.confirmed(moves) and now - track.last_moved >= cfg.unconfirmed_idle_seconds)
+                    or abs(track.filter.statePost[0, 0]) > half_x or abs(track.filter.statePost[1, 0]) > half_z):
+                track = None
+        if track is None:
+            moving = [c for c in candidates if c is not chosen and c["moving"]]
+            if moving:
+                # Nobody appears without moving; the biggest moving silhouette is them.
+                start = max(moving, key=lambda c: c["area"])
+                track = _Track(f"person-{self._next_id}", start, now)
+                self._next_id += 1
+                chosen = start
+        self._tracks = [track] if track is not None else []
+        for candidate in candidates:
+            if (candidate is not chosen and not candidate["moving"]
+                    and candidate["stillFor"] >= cfg.absorb_after_seconds):
+                absorb.append(candidate["region"])
+        confirmed = track is not None and track.confirmed(moves)
+        # Unplaceable foreground only leaves the count open while nobody is seen.
+        if (track is not None and not confirmed) or (ambiguous and not (confirmed and track.observed)):
+            self._publish("uncertain", now, "Foreground count is not resolved", tracks=self._confirmed_tracks())
+        else:
+            self._publish("live", now, None, count=int(confirmed), tracks=self._confirmed_tracks())
+
+    def _update_tracks(self, candidates, ambiguous, now, absorb):
+        """Associate candidates with tracks. Regions (slices, masks) of
+        foreground that should join the background are appended to `absorb`."""
+        if self.config.single_person:
+            self._update_single(candidates, ambiguous, now, absorb)
+            return
         if len(candidates) > self.config.maximum_people:
+            absorb.extend(c["region"] for c in candidates
+                          if not c["moving"] and c["stillFor"] >= self.config.absorb_after_seconds)
             self._publish("capacity_exceeded", now, "More foreground candidates than supported",
                           tracks=self._mark_tracks_unobserved())
             return
-        # Latch unresolved merges: losing a track is not evidence that two
-        # people became one. Release only after splitting or clearing.
-        merged_indices = set()
-        next_merged = []
-        for box in self._merged:
-            overlapping = [i for i, c in enumerate(candidates) if _inside(c["pixel"], box)]
-            if len(overlapping) == 1:
-                merged_indices.add(overlapping[0])
-                next_merged.append(candidates[overlapping[0]]["bbox"])
-        for i, candidate in enumerate(candidates):
+        # Merges: one silhouette over two or more tracks (people side by
+        # side, or a person and the chair they pushed in). The silhouette
+        # goes to the best-matching track as usual; the others are held,
+        # not missed, for merge_hold_seconds in case they split again, and
+        # are dropped after that.
+        held = set()
+        for candidate in candidates:
             contained = [t for t in self._tracks
-                         if t.hits >= 2 and _inside(t.candidate["pixel"], candidate["bbox"])]
+                         if t.confirmed(self.config.confirm_moves) and _inside(t.candidate["pixel"], candidate["bbox"])]
             if len(contained) >= 2:
-                merged_indices.add(i)
-                next_merged.append(candidate["bbox"])
-        self._merged = next_merged
-        ambiguous |= bool(merged_indices)
-        candidates = [c for i, c in enumerate(candidates) if i not in merged_indices]
+                held.update(id(t) for t in contained)
         for track in self._tracks:
             track.predict(now)
         costs = np.full((len(self._tracks), len(candidates)), np.inf)
@@ -456,12 +617,24 @@ class PersonDetector:
                 if distance <= gate and .35 <= area_ratio <= 2.85:
                     costs[row, column] = distance / gate + .1 * abs(np.log(area_ratio))
         assigned = _assignment(costs, 1.5)
+        parked = set()
         for row, column in assigned:
-            self._tracks[row].correct(candidates[column], now)
+            if candidates[column]["stillFor"] >= self.config.parked_after_seconds:
+                parked.add(row)
+                absorb.append(candidates[column]["region"])
+                continue
+            self._tracks[row].correct(candidates[column], now, self.config.still_radius)
         assigned_tracks = {row for row, _ in assigned}
         used = {column for _, column in assigned}
         for column, candidate in enumerate(candidates):
             if column not in used:
+                if not candidate["moving"]:
+                    # Nobody appears without moving: something moved since
+                    # the background, or a person's ghost. It joins the
+                    # background once it has stayed still for a while.
+                    if candidate["stillFor"] >= self.config.absorb_after_seconds:
+                        absorb.append(candidate["region"])
+                    continue
                 if len(self._tracks) >= self.config.maximum_people:
                     ambiguous = True
                     continue
@@ -469,11 +642,24 @@ class PersonDetector:
                 self._next_id += 1
         for row, track in enumerate(self._tracks[:len(costs)]):
             if row not in assigned_tracks:
-                # Ambiguous frames cannot prove absence.
-                track.missed_frames = 0 if ambiguous else track.missed_frames + 1
-        self._tracks = [t for t in self._tracks if t.missed_frames < self.config.miss_confirmation_frames]
-        confirmed = [t for t in self._tracks if t.hits >= 2]
-        ambiguous |= any(t.hits < 2 or not t.observed for t in self._tracks)
+                # Ambiguous frames cannot prove absence, nor can a merge, for a while.
+                if id(track) in held and now - track.last_seen < self.config.merge_hold_seconds:
+                    ambiguous = True
+                    track.missed_frames = 0
+                else:
+                    track.missed_frames = 0 if ambiguous else track.missed_frames + 1
+        moves = self.config.confirm_moves
+        half_x = self.config.room_width / 2 + self.config.room_margin
+        half_z = self.config.room_depth / 2 + self.config.room_margin
+        self._tracks = [t for row, t in enumerate(self._tracks)
+                        if t.missed_frames < self.config.miss_confirmation_frames and row not in parked
+                        and (t.confirmed(moves) or now - t.last_moved < self.config.unconfirmed_idle_seconds)
+                        # However unsure the frames, a track unseen this long is gone,
+                        and now - t.last_seen < self.config.max_unseen_seconds
+                        # and nobody is outside the room.
+                        and abs(t.filter.statePost[0, 0]) <= half_x and abs(t.filter.statePost[1, 0]) <= half_z]
+        confirmed = [t for t in self._tracks if t.confirmed(moves)]
+        ambiguous |= any(not t.confirmed(moves) or not t.observed for t in self._tracks)
         self._publish("uncertain" if ambiguous else "live", now,
                       "Foreground count is not resolved" if ambiguous else None,
                       count=None if ambiguous else len(confirmed), tracks=self._confirmed_tracks())
@@ -512,7 +698,9 @@ class PersonDetector:
                 raise ValueError("reference must use the raw calibrated frame")
             self._metadata, self._reference, self._signature = metadata, reference, signature
             self._tracks.clear()
-            self._merged.clear()
+            self._background = cv2.GaussianBlur(reference, (5, 5), 0).astype(np.float32)
+            self._previous = self._last_motion = None
+            self._scene_change_since = None
             self._keypoints, self._descriptors = self._orb.detectAndCompute(
                 cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY), None)
             return True
@@ -564,9 +752,25 @@ class PersonDetector:
                 return
             if self._last_frame is not None and now <= self._last_frame:
                 return
+            # After a pause (nobody watching) the previous still says nothing about motion.
+            resumed = self._last_frame is None or now - self._last_frame > 5.
             self._last_frame = now
             current = cv2.GaussianBlur(frame, (5, 5), 0).astype(np.float32)
-            reference = cv2.GaussianBlur(self._reference, (5, 5), 0).astype(np.float32)
+            reference = self._background
+            if self._ignore is None or self._ignore.shape != frame.shape[:2]:
+                self._ignore = self.camera.ignore_mask(frame.shape, self.config.ignore_boxes)
+            # When each pixel last moved between consecutive stills.
+            if resumed or self._previous is None or self._last_motion is None:
+                # Unknown: count as just still, so nothing seen first starts
+                # a track until it moves, nor joins the background at once.
+                self._last_motion = np.full(frame.shape[:2], now - self.config.motion_window - .01, np.float64)
+            else:
+                step = cv2.subtract(current, self._previous)
+                # Less any global exposure step, largest change over the channels.
+                step = cv2.absdiff(step, tuple(float(v) for v in np.median(step[::8, ::8], axis=(0, 1))) + (0.,))
+                b, g, r = cv2.split(step)
+                self._last_motion[cv2.max(cv2.max(b, g), r) > self.config.motion_threshold] = now
+            self._previous = current
             delta = current - reference
             # A robust global channel offset absorbs modest exposure and white
             # balance changes without absorbing a standing person.
@@ -593,42 +797,81 @@ class PersonDetector:
             supported[0] = False
             mask = supported[weak_labels].astype(np.uint8) * 255
             mask[~self.camera.room_mask(frame.shape, self.config)] = 0
+            mask[self._ignore] = 0
             if self._camera_moved(frame):
                 self._publish("reference_mismatch", now,
                               "The camera view has moved; check the camera, then recapture the reference",
                               tracks=self._mark_tracks_unobserved())
                 return
             if np.count_nonzero(mask) / mask.size > .35 or np.max(np.abs(offset)) > 50:
+                # Lights switched or the scene rearranged: once it has stayed
+                # still for a while, it is the new background.
+                if self._scene_change_since is None:
+                    self._scene_change_since = now
+                quiet = now - self._last_motion
+                if (now - self._scene_change_since >= self.config.rebaseline_after_seconds
+                        and np.mean(quiet < self.config.rebaseline_after_seconds / 2) < .01):
+                    self._background = current.copy()
+                    self._scene_change_since = None
+                    self._tracks.clear()
                 self._publish("uncertain", now, "Large scene or lighting change since the reference",
                               tracks=self._mark_tracks_unobserved())
                 return
+            self._scene_change_since = None
+            quiet = now - self._last_motion
             count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
             candidates = []
             ambiguous = False
+            absorb = []
             for label in range(1, count):
                 x, y, w, h, area = stats[label]
                 fraction = area / mask.size
                 if fraction < self.config.minimum_area_fraction:
                     continue
-                if fraction > self.config.maximum_area_fraction:
-                    ambiguous = True
-                    continue
-                region = labels[y:y + h, x:x + w] == label
-                # Cut off by the frame edge: the core is biased, so the feet place it.
-                cropped = x <= 1 or y <= 1 or x + w >= frame.shape[1] - 1 or y + h >= frame.shape[0] - 1
-                located = locate_person(region, (int(x), int(y)), cropped, self.camera, rays, self.config)
+                window = (slice(y, y + h), slice(x, x + w))
+                region = labels[window] == label
+                region_quiet = quiet[window][region]
+                moving = np.mean(region_quiet < self.config.motion_window) >= self.config.moving_fraction
+                moving_now = np.mean(region_quiet <= 0) >= self.config.moving_fraction
+                # How long all but a sliver of the silhouette has been still.
+                still_for = float(np.quantile(region_quiet, 1 - self.config.still_fraction))
+                settled = not moving and still_for >= self.config.absorb_after_seconds
+                located = None
+                if fraction <= self.config.maximum_area_fraction:
+                    # Cut off by the frame edge: the core is biased, so the feet place it.
+                    cropped = x <= 1 or y <= 1 or x + w >= frame.shape[1] - 1 or y + h >= frame.shape[0] - 1
+                    located = locate_person(region, (int(x), int(y)), cropped, self.camera, rays, self.config)
+                if located is not None:
+                    position = located["position"]
+                    if (abs(position["x"]) > self.config.room_width / 2 + self.config.room_margin
+                            or abs(position["z"]) > self.config.room_depth / 2 + self.config.room_margin):
+                        located = None
                 if located is None:
-                    ambiguous = True
-                    continue
-                position = located["position"]
-                if (abs(position["x"]) > self.config.room_width / 2 + self.config.room_margin
-                        or abs(position["z"]) > self.config.room_depth / 2 + self.config.room_margin):
-                    ambiguous = True
+                    # Not placeable as one person (too big, or outside the
+                    # room): it leaves the count unresolved until it settles
+                    # into the background.
+                    if settled:
+                        absorb.append((window, region))
+                    else:
+                        ambiguous = True
                     continue
                 pixel = (float(x + w / 2), float(y + h / 2))
                 candidates.append({**located, "pixel": pixel,
-                                   "bbox": tuple(int(v) for v in (x, y, w, h)), "area": int(area)})
-            self._update_tracks(candidates, ambiguous, now)
+                                   "bbox": tuple(int(v) for v in (x, y, w, h)), "area": int(area),
+                                   "moving": bool(moving), "movingNow": bool(moving_now), "stillFor": still_for,
+                                   "region": (window, region)})
+            self._update_tracks(candidates, ambiguous, now, absorb)
+            # Keep up with the room: fold settled objects into the
+            # background, and let pixels with nobody on them follow slowly.
+            grow = np.ones((close_size * 2 + 1, close_size * 2 + 1), np.uint8)
+            settled = np.zeros(mask.shape, np.uint8)
+            for window, region in absorb:
+                settled[window][region] = 1
+            if settled.any():
+                np.copyto(self._background, current, where=cv2.dilate(settled, grow).astype(bool)[..., None])
+            busy = cv2.dilate(cv2.bitwise_or(weak, mask), grow)
+            cv2.accumulateWeighted(current, self._background, self.config.background_rate,
+                                   mask=(busy == 0).astype(np.uint8))
 
 
 # ---------------------------------------------------------------------------

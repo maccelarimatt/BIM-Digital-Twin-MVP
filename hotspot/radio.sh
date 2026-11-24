@@ -124,6 +124,7 @@ band_lock() {
       > "$STATE_DIR/band-lock"
   fi
   nmcli connection modify --temporary "$con" 802-11-wireless.band bg
+  lock_sibling_profiles "$con"
 
   local freq
   freq="$(client_freq)"
@@ -134,11 +135,14 @@ band_lock() {
   printf 'Moving "%s" to its 2.4 GHz access point (a brief reconnect)...\n' "$con"
   # With an AP on the radio the firmware stays pinned to the current
   # channel and cannot even scan for 2.4 GHz access points, so drop the AP
-  # and reset the firmware first; ap_up recreates it afterwards.
+  # and reset the firmware first; ap_up recreates it afterwards. Reset even
+  # when uap0 is already gone: deleting it (teardown, a previous run) does
+  # not take the firmware out of AP mode, and a stuck radio fails the
+  # 2.4 GHz join with "ssid-not-found".
   if iface_exists "$AP_INTERFACE"; then
     ap_down
-    reset_radio
   fi
+  reset_radio
   nmcli device wifi rescan ifname "$WIFI_INTERFACE" >/dev/null 2>&1 || true
   sleep 4
   if ! nmcli --wait 40 connection up "$con" >/dev/null && ! join_other_access_point "$con"; then
@@ -147,6 +151,24 @@ band_lock() {
     die "\"$con\" has no reachable 2.4 GHz access point; the plugs cannot use a 5 GHz hotspot."
   fi
   pin_access_point "$con"
+}
+
+# Every other saved Wi-Fi network ("Wits 1" next to "Wits", eduroam, ...):
+# when the locked one drops (the Wits access points do, now and then),
+# NetworkManager falls back to another, and an unlocked one joins 5 GHz and
+# drags the hotspot along, cutting off every plug, board and the camera.
+# Pin them all to 2.4 GHz too, temporarily, noting their bands for
+# band_restore.
+lock_sibling_profiles() {
+  local con=$1 name
+  while IFS= read -r name; do
+    [[ -n "$name" && "$name" != "$con" && "$name" != "$HOTSPOT_CONNECTION" && "$name" != "$SETUP_CONNECTION" ]] || continue
+    [[ "$(nmcli -g 802-11-wireless.mode connection show "$name" 2>/dev/null)" != "ap" ]] || continue
+    grep -qxF "$name" "$STATE_DIR/band-lock-siblings.names" 2>/dev/null && continue
+    printf '%s\n' "$name" >> "$STATE_DIR/band-lock-siblings.names"
+    printf '%s\n' "$(nmcli -g 802-11-wireless.band connection show "$name")" >> "$STATE_DIR/band-lock-siblings.bands"
+    nmcli connection modify --temporary "$name" 802-11-wireless.band bg
+  done < <(nmcli -g NAME,TYPE connection show | awk -F: '$2 == "802-11-wireless" { print $1 }')
 }
 
 # The client network's 2.4 GHz access points, strongest first (BSSIDs).
@@ -216,6 +238,13 @@ band_restore() {
   nmcli connection modify "$con" 802-11-wireless.band "$band" \
     802-11-wireless.bssid "$bssid" 2>/dev/null || true
   rm -f "$STATE_DIR/band-lock"
+  if [[ -f "$STATE_DIR/band-lock-siblings.names" ]]; then
+    local name sibling_band
+    while IFS= read -r name && IFS= read -r sibling_band <&3; do
+      nmcli connection modify --temporary "$name" 802-11-wireless.band "$sibling_band" 2>/dev/null || true
+    done < "$STATE_DIR/band-lock-siblings.names" 3< "$STATE_DIR/band-lock-siblings.bands"
+    rm -f "$STATE_DIR/band-lock-siblings.names" "$STATE_DIR/band-lock-siblings.bands"
+  fi
 }
 
 isolate() {
