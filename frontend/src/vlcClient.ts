@@ -106,6 +106,8 @@ export interface VlcStatus {
     power_warning?: string | null;
   };
   people: VlcPeople;
+  /** Light sensing labelled and checked by the camera (absent from older servers). */
+  camera_check?: VlcCameraCheck;
 }
 
 /** Camera people tracking (pysim/vlc_people.py). */
@@ -268,6 +270,57 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return data as T;
 }
 
+/** pysim/vlc_camera_check.py: photodiode readings labelled by the camera. */
+export interface VlcCameraCheck {
+  available: boolean;
+  recording: boolean;
+  live: boolean;
+  job: string | null;
+  counts: { person: number; empty: number };
+  minutes: number;
+  /** Half-metre floor squares with person readings: i from the east wall, j from the south wall. */
+  cells: { i: number; j: number; n: number }[];
+  cell_m: number;
+  room: { width: number; depth: number };
+  needs: { person: number; empty: number; cells: number; blocks: number };
+  last: { kind: "person" | "empty" | "skipped"; reason?: string; note?: string | null; age_seconds: number } | null;
+  skipped: { reason: string; count: number }[];
+  evaluation: VlcCheckEvaluation | null;
+  has_model: boolean;
+  estimate: {
+    camera: { x: number; z: number } | null;
+    camera_view: "person" | "empty" | "unsure";
+    position: { x: number; z: number } | null;
+    /** Share of the nearest readings that had somebody in the room. */
+    occupied: number | null;
+    error_m: number | null;
+    reason: string | null;
+    age_seconds: number;
+  } | null;
+  live_median_error_m: number | null;
+  live_count: number;
+}
+
+export interface VlcCheckEvaluation {
+  evaluated: string;
+  verdict: "insufficient" | "useful" | "weak" | "none";
+  summary: string;
+  channels: { key: string; label: string }[];
+  excluded: { key: string; label: string; reason: string }[];
+  person_readings: number;
+  empty_readings: number;
+  blocks: number;
+  cells: number;
+  median_error_m?: number;
+  p80_error_m?: number;
+  guess_median_error_m?: number;
+  tested?: number;
+  presence_accuracy?: number | null;
+  presence_baseline?: number | null;
+  response?: { key: string; label: string; person_shift_mv: number; person_spread_mv: number;
+               empty_noise_mv: number | null; ratio: number | null }[];
+}
+
 export const vlcActions = {
   newSession: () => post<VlcPosition>("position/session", {}),
   capture: (label: string, split: "reference" | "train" | "test") =>
@@ -275,7 +328,13 @@ export const vlcActions = {
   undo: () => post<VlcPosition>("position/undo", {}),
   train: () => post<VlcPosition>("position/train", {}),
   setLive: (running: boolean) => post<VlcPosition>("position/live", { running }),
-  captureCameraReference: () => post<VlcPeople>("camera/reference", {}),
+  captureCameraReference: () => post<VlcPeople & { note?: string | null }>("camera/reference", {}),
+  realignCamera: () => post<VlcPeople & { realign: { turned: boolean; turn_degrees: number; inliers: number;
+                                                      matches: number; residual_degrees: number } }>("camera/realign", {}),
+  checkRecord: (running: boolean) => post<VlcCameraCheck>("check/record", { running }),
+  checkLive: (running: boolean) => post<VlcCameraCheck>("check/live", { running }),
+  checkEvaluate: () => post<VlcCameraCheck>("check/evaluate", {}),
+  checkClear: () => post<VlcCameraCheck>("check/clear", {}),
 };
 
 /** One-line comparison for the Sensing page and the Digital Twin sidebar. */

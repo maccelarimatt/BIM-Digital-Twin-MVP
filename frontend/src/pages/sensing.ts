@@ -4,8 +4,9 @@
  *
  * Live state of the LightNet-Sense installation: each wall receiver's two
  * photodiodes (voltage, waveform, dominant frequency, data coverage), the
- * room's LED beacons (roomLights.ts), the ceiling camera, and the
- * light-sensing position model. The model is
+ * room's LED beacons (roomLights.ts), the ceiling camera, the
+ * light-sensing position model, and the camera check of light sensing
+ * (cameraCheck.ts), where the camera labels the photodiode readings. The model is
  * trained here: an empty-room reference, then captures with one person
  * standing on each marked position, then Train. The ceiling ESP (sensing
  * LEDs and AM2301) has been removed, so captures use the room's light as
@@ -15,6 +16,7 @@
  * reporting goes stale rather than keeping its last reading.
  */
 
+import { cameraCheckHtml, installCameraCheck } from "../cameraCheck";
 import { cameraFrameHtml, mountRoomCamera } from "../roomCamera";
 import { mountRoomLights } from "../roomLights";
 import {
@@ -119,12 +121,17 @@ export function mountSensingPage(root: HTMLElement): void {
             <div id="vlc-compare"></div>
             <div class="vlc-tracking-actions">
               <button class="btn" type="button" id="vlc-camera-ref">Capture camera reference</button>
-              <span class="muted">With nobody in the room. The light-sensing reference also refreshes it.</span>
+              <button class="btn" type="button" id="vlc-camera-realign"
+                      title="The camera turned on its mount: measure the turn and correct its pose and reference">Re-align camera</button>
+              <span class="muted">Capture with nobody in the room. Re-align after the camera has been knocked; anyone may be in the room.</span>
             </div>
             <p class="vlc-action-error" id="vlc-camera-ref-error" role="alert" hidden></p>
+            <p class="muted" id="vlc-camera-ref-note" role="status" hidden></p>
           </div>
         </section>
       </div>
+
+      ${cameraCheckHtml()}
     </div>`;
 
   setVlcWindow("sensing", savedWindow);
@@ -145,6 +152,7 @@ export function mountSensingPage(root: HTMLElement): void {
   installPositionControls(root);
   mountRoomLights(root.querySelector<HTMLElement>("#lights-list")!, root.querySelector<HTMLElement>("#lights-pill")!);
   installCameraReference(root);
+  installCameraCheck(root);
   const cameraPill = root.querySelector<HTMLElement>("#vlc-camera-pill")!;
   mountRoomCamera(root.querySelector<HTMLElement>("#vlc-camera")!, (live) => {
     const cam = latestVlc()?.camera;
@@ -437,19 +445,35 @@ function renderPeople(root: HTMLElement, s: VlcStatus): void {
 
 function installCameraReference(root: HTMLElement): void {
   const btn = root.querySelector<HTMLButtonElement>("#vlc-camera-ref")!;
+  const realign = root.querySelector<HTMLButtonElement>("#vlc-camera-realign")!;
   const error = root.querySelector<HTMLElement>("#vlc-camera-ref-error")!;
-  btn.addEventListener("click", async () => {
-    if (!confirm("Capture the empty-room camera reference?\n\nNobody may be inside the room, and anything that will stay (the desk, the chair) should be in place.")) return;
-    btn.disabled = true;
-    error.hidden = true;
+  const note = root.querySelector<HTMLElement>("#vlc-camera-ref-note")!;
+  const run = async (button: HTMLButtonElement, action: () => Promise<string | null>) => {
+    btn.disabled = realign.disabled = true;
+    error.hidden = note.hidden = true;
     try {
-      await vlcActions.captureCameraReference();
+      const text = await action();
+      note.textContent = text ?? "";
+      note.hidden = !text;
     } catch (err) {
       error.textContent = (err as Error).message;
       error.hidden = false;
     } finally {
-      btn.disabled = false;
+      btn.disabled = realign.disabled = false;
+      button.blur();
     }
+  };
+  btn.addEventListener("click", () => {
+    if (!confirm("Capture the empty-room camera reference?\n\nNobody may be inside the room, and anything that will stay (the desk, the chair) should be in place.")) return;
+    void run(btn, async () => (await vlcActions.captureCameraReference()).note ?? "Reference saved.");
+  });
+  realign.addEventListener("click", () => {
+    void run(realign, async () => {
+      const r = (await vlcActions.realignCamera()).realign;
+      return r.turned
+        ? `The camera had turned ${r.turn_degrees.toFixed(2)}°; pose and reference corrected (${r.inliers} of ${r.matches} room features agree).`
+        : `The camera has not turned (${r.turn_degrees.toFixed(2)}°); nothing changed.`;
+    });
   });
 }
 

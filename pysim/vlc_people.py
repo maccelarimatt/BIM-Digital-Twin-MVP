@@ -62,7 +62,7 @@ import threading
 import time
 from collections import deque
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from zipfile import BadZipFile
@@ -81,6 +81,9 @@ logger = logging.getLogger("pysim.vlc.people")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("VLC_DATA_DIR") or _REPO_ROOT / "data" / "vlc")
 REFERENCE_PATH = DATA_DIR / "camera-reference.npz"
+# The camera's pose after it turned on its mount (realign()); overrides
+# CameraCalibration's pose when present.
+POSE_PATH = DATA_DIR / "camera-pose.json"
 FRAME_SPACE = "raw calibrated fisheye frame"
 TRACK_INTERVAL_SECONDS = 0.5
 # Track only while a page is polling /api/vlc.
@@ -107,8 +110,13 @@ class CameraCalibration:
     centre lines and the floor edge nearest the camera). The camera hangs
     2.30 m above the floor, 0.16 m east and 0.34 m south of the room
     centre, tilted 8.5 degrees from straight down. Refit if the camera is
-    moved or re-aimed (the tracker reports a moved view against its
-    reference, but not against this pose).
+    moved or re-aimed.
+
+    The camera hangs from a fixed point but turns on its mount when it is
+    knocked (6 degrees between 20 and 23 November, 3 more by 24 November).
+    A turn about its own centre is measured from fixed features in two stills
+    (measure_turn) and applied to this pose, saved in POSE_PATH
+    (current_calibration), so it needs neither a refit nor an empty room.
     """
     name: str = "2026-11-20"
     width: int = 960
@@ -201,6 +209,157 @@ class CameraModel:
             cv2.fillConvexPoly(mask, hull, 1)
         grow = max(3, int(round(8 * scale)) | 1)
         return cv2.dilate(mask, np.ones((grow, grow), np.uint8)).astype(bool)
+
+
+def _lens(c: CameraCalibration) -> list:
+    return [c.focal, list(c.centre), list(c.distortion)]
+
+
+def saved_poses(path: Path = POSE_PATH) -> list[CameraCalibration]:
+    """Every pose saved by realignment, oldest first; a file made for another
+    lens calibration (or the code's own pose since changed) is ignored."""
+    base = CameraCalibration()
+    try:
+        saved = json.loads(path.read_text())
+        if saved.get("lens") != _lens(base) or saved.get("base") != base.name:
+            logger.warning("Ignoring %s: it was made for another calibration", path)
+            return []
+        return [replace(base, name=str(p["name"]), rotation=tuple(float(v) for v in p["rotation"]),
+                        translation=tuple(float(v) for v in p["translation"])) for p in saved["poses"]]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Ignoring the saved camera pose %s: %s", path, exc)
+        return []
+
+
+def current_calibration(path: Path = POSE_PATH) -> CameraCalibration:
+    """CameraCalibration, with the pose of the latest realignment if saved."""
+    poses = saved_poses(path)
+    return poses[-1] if poses else CameraCalibration()
+
+
+def calibration_named(name: str, path: Path = POSE_PATH) -> CameraCalibration | None:
+    """The pose a reference was captured with, by its name."""
+    for calibration in [CameraCalibration(), *saved_poses(path)]:
+        if calibration.name == name:
+            return calibration
+    return None
+
+
+def save_pose(calibration: CameraCalibration, details: dict, path: Path = POSE_PATH) -> None:
+    base = CameraCalibration()
+    poses = [{"name": c.name, "rotation": list(c.rotation), "translation": list(c.translation)}
+             for c in saved_poses(path)]
+    poses.append({"name": calibration.name, "rotation": list(calibration.rotation),
+                  "translation": list(calibration.translation), **details})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"lens": _lens(base), "base": base.name, "poses": poses[-20:]}, indent=1) + "\n")
+    tmp.replace(path)
+
+
+class TurnError(ValueError):
+    """The turn between two stills could not be measured reliably."""
+
+
+# A turn is only trusted with this many fixed features agreeing to this angle.
+TURN_MIN_INLIERS = 25
+TURN_MAX_RESIDUAL_DEGREES = 0.5
+# Smaller turns are noise.
+TURN_MIN_DEGREES = 0.15
+
+
+def _unit_rays(camera: "CameraModel", points: np.ndarray) -> np.ndarray:
+    c = camera.calibration
+    intrinsic = np.array([[c.focal, 0, c.centre[0]], [0, c.focal, c.centre[1]], [0, 0, 1]])
+    normalised = cv2.fisheye.undistortPoints(points.reshape(-1, 1, 2).astype(np.float64), intrinsic,
+                                             np.array(c.distortion, np.float64)).reshape(-1, 2)
+    rays = np.column_stack([normalised, np.ones(len(normalised))])
+    return rays / np.linalg.norm(rays, axis=1, keepdims=True)
+
+
+def _kabsch(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The rotation R with b ~ R a, for rows of unit vectors."""
+    u, _, vt = np.linalg.svd(a.T @ b)
+    sign = np.sign(np.linalg.det(vt.T @ u.T))
+    return vt.T @ np.diag([1., 1., sign]) @ u.T
+
+
+def measure_turn(camera: "CameraModel", before: np.ndarray, after: np.ndarray, seed: int = 0) -> dict:
+    """How the camera turned about its own centre between two stills of the
+    same size: matched features (SIFT) become viewing rays through the lens
+    model, and RANSAC keeps the rotation most of the fixed room agrees on
+    (people and moved objects disagree). Raises TurnError if too few agree,
+    e.g. when the camera moved rather than turned, or the room is dark."""
+    if before.shape != after.shape:
+        raise TurnError("The two stills differ in size")
+    scale = before.shape[1] / camera.calibration.width
+    sift = cv2.SIFT_create(4000)
+    kp_a, des_a = sift.detectAndCompute(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), None)
+    kp_b, des_b = sift.detectAndCompute(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), None)
+    if des_a is None or des_b is None:
+        raise TurnError("No features found; is the room lit?")
+    pairs = cv2.BFMatcher().knnMatch(des_a, des_b, k=2)
+    good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < .75 * p[1].distance]
+    if len(good) < TURN_MIN_INLIERS:
+        raise TurnError(f"Only {len(good)} features matched between the stills")
+    a = _unit_rays(camera, np.array([kp_a[m.queryIdx].pt for m in good]) / scale)
+    b = _unit_rays(camera, np.array([kp_b[m.trainIdx].pt for m in good]) / scale)
+    rng = np.random.default_rng(seed)
+    threshold = math.radians(.4)
+    best = None
+    for _ in range(1500):
+        pick = rng.choice(len(a), 3, replace=False)
+        rotation = _kabsch(a[pick], b[pick])
+        inliers = np.arccos(np.clip(np.sum(b * (a @ rotation.T), axis=1), -1, 1)) < threshold
+        if best is None or inliers.sum() > best.sum():
+            best = inliers
+    rotation = _kabsch(a[best], b[best])
+    residual = np.degrees(np.arccos(np.clip(np.sum(b[best] * (a[best] @ rotation.T), axis=1), -1, 1)))
+    result = {"rotation": rotation, "matches": len(good), "inliers": int(best.sum()),
+              "residual_degrees": round(float(np.median(residual)), 3),
+              "turn_degrees": round(float(np.degrees(np.linalg.norm(cv2.Rodrigues(rotation)[0]))), 2)}
+    if result["inliers"] < TURN_MIN_INLIERS or result["residual_degrees"] > TURN_MAX_RESIDUAL_DEGREES:
+        raise TurnError(f"Only {result['inliers']} of {len(good)} matched features agree on a turn "
+                        f"(median {result['residual_degrees']} degrees off): the camera may have "
+                        "moved rather than turned, and its pose needs refitting")
+    return result
+
+
+def turned_calibration(calibration: CameraCalibration, rotation: np.ndarray, name: str) -> CameraCalibration:
+    """The pose after the camera turned by `rotation` (camera frame, old to
+    new) about its own centre, which stays put."""
+    old, _ = cv2.Rodrigues(np.array(calibration.rotation, np.float64))
+    new = rotation @ old
+    translation = rotation @ np.array(calibration.translation, np.float64)
+    return replace(calibration, name=name, rotation=tuple(float(v) for v in cv2.Rodrigues(new)[0].ravel()),
+                   translation=tuple(float(v) for v in translation))
+
+
+def turn_image(camera: "CameraModel", image: np.ndarray, rotation: np.ndarray,
+               fill: np.ndarray | None = None) -> np.ndarray:
+    """`image` as the camera would have seen it after turning by `rotation`;
+    pixels it could not have seen come from `fill` (or stay black)."""
+    height, width = image.shape[:2]
+    c = camera.calibration
+    scale = width / c.width
+    intrinsic = np.array([[c.focal * scale, 0, c.centre[0] * scale], [0, c.focal * scale, c.centre[1] * scale], [0, 0, 1]])
+    distortion = np.array(c.distortion, np.float64)
+    grid = np.stack(np.meshgrid(np.arange(width, dtype=np.float64), np.arange(height, dtype=np.float64)), -1)
+    normalised = cv2.fisheye.undistortPoints(grid.reshape(-1, 1, 2), intrinsic, distortion).reshape(-1, 2)
+    rays = np.column_stack([normalised, np.ones(len(normalised))]) @ rotation  # new camera -> old camera
+    ahead = rays[:, 2] > 1e-6
+    source = np.full((len(rays), 2), -1.)
+    if ahead.any():
+        source[ahead] = cv2.fisheye.projectPoints(rays[ahead].reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
+                                                  intrinsic, distortion)[0].reshape(-1, 2)
+    maps = source.reshape(height, width, 2).astype(np.float32)
+    turned = cv2.remap(image, maps[..., 0], maps[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    if fill is not None:
+        outside = ((maps[..., 0] < 0) | (maps[..., 1] < 0) | (maps[..., 0] > width - 1) | (maps[..., 1] > height - 1))
+        turned[outside] = fill[outside]
+    return turned
 
 
 # ---------------------------------------------------------------------------
@@ -468,8 +627,9 @@ class PersonDetector:
     def __init__(self, reference_path: Path, config: PersonConfig = PersonConfig(),
                  camera: CameraModel | None = None):
         self.config = config
-        self.camera = camera or CameraModel()
+        self.camera = camera or CameraModel(current_calibration())
         self.path = Path(reference_path)
+        self.pose_path = POSE_PATH
         self._lock = threading.RLock()
         self._tracks: list[_Track] = []
         self._next_id = 1
@@ -666,9 +826,9 @@ class PersonDetector:
 
     # -- reference ------------------------------------------------------------
 
-    def save_reference(self, frame: np.ndarray, source: str) -> dict:
+    def save_reference(self, frame: np.ndarray, source: str, extra: dict | None = None) -> dict:
         metadata = {"calibration": self.camera.calibration.name, "frameSpace": FRAME_SPACE,
-                    "source": source, "captured": time.time()}
+                    "source": source, "captured": time.time(), **(extra or {})}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.stem + ".tmp.npz")
         np.savez_compressed(tmp, reference=frame, metadata=json.dumps(metadata))
@@ -681,7 +841,63 @@ class PersonDetector:
         with self._lock:
             if not self._load_reference():
                 return None
-            return {"captured": self._metadata.get("captured"), "source": self._metadata.get("source")}
+            return {"captured": self._metadata.get("captured"), "source": self._metadata.get("source"),
+                    "calibration": self._metadata.get("calibration"),
+                    "turned": self._metadata.get("turned")}
+
+    def _turn_from_reference(self, frame: np.ndarray) -> tuple[dict, CameraCalibration]:
+        """How the camera turned since the reference, and the pose it was taken with."""
+        if not self._load_reference():
+            raise ValueError("There is no camera reference yet: capture one with nobody in the room.")
+        if frame.shape != self._reference.shape:
+            raise ValueError("The camera's frame size changed: capture a new reference with nobody in the room.")
+        base = calibration_named(self._metadata.get("calibration", ""), self.pose_path)
+        if base is None:
+            raise ValueError("The reference was taken with a camera pose that is no longer known: "
+                             "capture a new reference with nobody in the room.")
+        return measure_turn(CameraModel(base), self._reference, frame), base
+
+    def _use_pose(self, calibration: CameraCalibration, turn: dict, based_on: str) -> None:
+        save_pose(calibration, {"based_on": based_on, "turn_degrees": turn["turn_degrees"],
+                                "inliers": turn["inliers"], "residual_degrees": turn["residual_degrees"],
+                                "saved": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, self.pose_path)
+        self.camera = CameraModel(calibration)
+        self._ignore = None
+        logger.info("Camera pose %s: turned %.2f degrees from %s", calibration.name, turn["turn_degrees"], based_on)
+
+    def realign(self, frame: np.ndarray, source: str) -> dict:
+        """After the camera turned on its mount: measure the turn against the
+        reference, update the pose, and turn the reference to match, so
+        tracking resumes without an empty room. Pixels the reference never
+        saw are taken from this frame."""
+        with self._lock:
+            turn, base = self._turn_from_reference(frame)
+            summary = {k: turn[k] for k in ("turn_degrees", "inliers", "matches", "residual_degrees")}
+            if turn["turn_degrees"] < TURN_MIN_DEGREES and base.name == self.camera.calibration.name:
+                return {"turned": False, **summary}
+            calibration = turned_calibration(base, turn["rotation"], time.strftime("%Y-%m-%dT%H:%M:%S"))
+            turned = turn_image(CameraModel(base), self._reference, turn["rotation"], fill=frame)
+            self._use_pose(calibration, turn, base.name)
+            self.save_reference(turned, source, {"turned": turn["turn_degrees"]})
+            return {"turned": True, "pose": calibration.name, **summary}
+
+    def save_checked_reference(self, frame: np.ndarray, source: str) -> dict:
+        """Save a new empty-room reference, first updating the pose if the
+        camera turned since the last one (a reference alone cannot tell)."""
+        with self._lock:
+            note = None
+            try:
+                turn, base = self._turn_from_reference(frame)
+                if turn["turn_degrees"] >= TURN_MIN_DEGREES or base.name != self.camera.calibration.name:
+                    self._use_pose(turned_calibration(base, turn["rotation"], time.strftime("%Y-%m-%dT%H:%M:%S")),
+                                   turn, base.name)
+                    note = f"The camera had turned {turn['turn_degrees']} degrees since the last reference; its pose was updated."
+            except TurnError as exc:
+                note = f"Could not check whether the camera turned: {exc}"
+            except ValueError:
+                pass  # no earlier reference to compare with
+            metadata = self.save_reference(frame, source)
+        return {**metadata, "note": note}
 
     def _load_reference(self) -> bool:
         try:
@@ -741,7 +957,7 @@ class PersonDetector:
             if (source != self._metadata["source"] or frame.shape != self._reference.shape
                     or self._metadata.get("calibration") != self.camera.calibration.name):
                 self._publish("reference_mismatch", now,
-                              "Camera source, frame size or calibration changed; recapture the reference",
+                              "Camera source, frame size or pose changed; press Re-align camera or recapture the reference",
                               tracks=self._mark_tracks_unobserved())
                 return
             try:
@@ -800,7 +1016,7 @@ class PersonDetector:
             mask[self._ignore] = 0
             if self._camera_moved(frame):
                 self._publish("reference_mismatch", now,
-                              "The camera view has moved; check the camera, then recapture the reference",
+                              "The camera view has moved; press Re-align camera (or recapture the reference with nobody in the room)",
                               tracks=self._mark_tracks_unobserved())
                 return
             if np.count_nonzero(mask) / mask.size > .35 or np.max(np.abs(offset)) > 50:
@@ -943,14 +1159,27 @@ class PeopleTracking:
             frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 raise vlc_camera.CameraError("The camera frame could not be decoded.")
-            self.detector.save_reference(frame, self.camera.url)
-        return self.status()
+            result = self.detector.save_checked_reference(frame, self.camera.url)
+        return {**self.status(), "note": result.get("note")}
+
+    def realign(self) -> dict:
+        """The camera turned on its mount: update its pose and the reference."""
+        if not self.available:
+            raise ValueError(INSTALL_HINT)
+        with self._capture_lock:
+            jpeg, _ = self.camera.snapshot_with_time(fresh=True)
+            frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                raise vlc_camera.CameraError("The camera frame could not be decoded.")
+            result = self.detector.realign(frame, self.camera.url)
+        return {**self.status(), "realign": result}
 
     def status(self) -> dict:
         if not self.available:
             return {"available": False, "status": "unavailable", "reason": INSTALL_HINT,
                     "count": None, "tracks": [], "reference": None}
         return {"available": True, "reference": self.detector.reference_info(),
+                "pose": self.detector.camera.calibration.name,
                 **self.detector.snapshot()}
 
 

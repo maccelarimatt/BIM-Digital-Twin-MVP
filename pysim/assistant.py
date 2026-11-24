@@ -396,7 +396,14 @@ Pages (tabs along the top):
   sidebar's "VLC room" block summarises the room and links to it.
 - VLC Room: the LightNet-Sense visible-light sensing room. Each wall
   receiver's photodiodes (voltage, waveform, measured frequency), the
-  ceiling camera with people tracking, and the light-sensing position model
+  ceiling camera with people tracking ("Re-align camera" corrects its pose
+  after it has been knocked and turned, with anyone in the room; "Capture
+  camera reference" needs the room empty), the "Camera check of light
+  sensing" card (Start recording while one person moves around the whole room
+  in several spells, leaving it empty now and then; Evaluate tests
+  light-sensing position against the camera and says whether it beats
+  guessing the average position; Live estimate shows both on a room plan),
+  and the light-sensing position model
   (empty-room reference, captures on the floor marks, Train, live
   prediction), which uses the room's light as it is. The "Room lights" card
   controls the room's LED beacons on the Internet of Light service: mode

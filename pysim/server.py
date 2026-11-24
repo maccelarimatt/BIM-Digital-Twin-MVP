@@ -14,6 +14,10 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/vlc/camera.jpg         still from the VLC room's ceiling camera (pysim/vlc_camera.py)
   - /api/vlc/camera/reference   POST: empty-room reference for camera people tracking
                                 (pysim/vlc_people.py)
+  - /api/vlc/camera/realign     POST: the camera turned on its mount; update its pose
+                                and the reference (pysim/vlc_people.py)
+  - /api/vlc/check/...          POST record / live / evaluate / clear: light sensing
+                                labelled and checked by the camera (pysim/vlc_camera_check.py)
   - /api/lights[...]            the room's LED beacons through the Internet of
                                 Light's Lights API (pysim/lights.py)
 
@@ -57,6 +61,7 @@ import sensors
 import status_settings
 import vlc
 import vlc_camera
+import vlc_camera_check
 import vlc_people
 import vlc_position
 
@@ -271,7 +276,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._send_json({**vlc.network.snapshot(window),
                              "position": vlc_position.manager.status(),
                              "camera": vlc_camera.camera.status(),
-                             "people": vlc_people.people.status()})
+                             "people": vlc_people.people.status(),
+                             "camera_check": vlc_camera_check.check.status()})
             return
 
         if path == "/api/lights":
@@ -431,8 +437,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     except (ValueError, vlc_camera.CameraError) as exc:
                         logger.warning("Camera reference not refreshed: %s", exc)
                 self._send_json(result, http.HTTPStatus.ACCEPTED)
+            elif action == "check/record":
+                self._send_json(vlc_camera_check.check.set_recording(bool(body.get("running"))))
+            elif action == "check/live":
+                self._send_json(vlc_camera_check.check.set_live(bool(body.get("running"))))
+            elif action == "check/evaluate":
+                self._send_json(vlc_camera_check.check.run_evaluation())
+            elif action == "check/clear":
+                self._send_json(vlc_camera_check.check.clear())
             elif action == "camera/reference":
                 self._send_json(vlc_people.people.capture_reference())
+            elif action == "camera/realign":
+                self._send_json(vlc_people.people.realign())
             elif action == "position/undo":
                 self._send_json(position.undo_last())
             elif action == "position/train":
@@ -563,6 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     plugs.manager.start()
     vlc.network.start()
     vlc_people.people.start()
+    vlc_camera_check.check.start()
     lights.client.start()
 
     servers = [_Server((host, args.port), handler_cls) for host in args.host]
@@ -579,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             httpd.server_close()
         plugs.manager.stop()
         vlc_position.manager.set_live(False)
+        vlc_camera_check.check.stop()
         vlc_people.people.stop()
         lights.client.stop()
         vlc.network.stop()

@@ -1980,3 +1980,44 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   /* Four filters: two by two rather than three and one. */
   .page-assets .toolbar-controls .segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* --- VLC Room: camera check of light sensing (cameraCheck.ts) --- */
+.page-sensing #vlc-check { margin-top: 16px; }
+.check-body { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 20px; padding: 16px 18px 18px; }
+.check-map { margin: 0; }
+.check-map svg { width: 100%; height: auto; display: block; }
+.check-map figcaption { font-size: 12px; margin-top: 6px; }
+.check-room { fill: color-mix(in srgb, var(--text) 4%, transparent); stroke: var(--border-strong); stroke-width: 3; }
+.check-cell { fill: var(--accent); }
+.check-wall { fill: var(--muted); font-size: 18px; font-weight: 600; text-anchor: middle; }
+.check-link { stroke: var(--text-dim); stroke-width: 3; stroke-dasharray: 8 6; }
+.check-dot-svg { stroke: var(--card-bg); stroke-width: 4; }
+.check-dot-svg.cam, .check-dot.cam { fill: #f59e0b; background: #f59e0b; }
+.check-dot-svg.vlc, .check-dot.vlc { fill: var(--accent); background: var(--accent); }
+.check-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.check-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.check-progress { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 14px; color: var(--text-dim); }
+.check-progress li::before { content: "○ "; color: var(--muted); }
+.check-progress li.done::before { content: "● "; color: var(--ok); }
+.check-progress strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.check-hint { font-size: 12px; margin: 4px 0 0; }
+.check-now { margin: 0; font-size: 14px; color: var(--text); }
+.check-now.warn { color: var(--warn); }
+.check-skipped { font-size: 13px; color: var(--text-dim); }
+.check-skipped ul { margin: 6px 0 0; padding-left: 18px; }
+.check-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.check-result, .check-live { border-top: 1px solid var(--border); padding-top: 12px; }
+.check-result p { margin: 8px 0; color: var(--text); }
+.check-numbers { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0; font-size: 14px; }
+.check-numbers dt { color: var(--muted); }
+.check-numbers dd { margin: 0; color: var(--text); }
+.check-response { display: grid; gap: 4px; margin-top: 10px; }
+.check-bar { display: grid; grid-template-columns: 110px 1fr 44px; gap: 10px; align-items: center; font-size: 13px; color: var(--text); }
+.check-track { height: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.check-fill { display: block; height: 100%; background: var(--muted); }
+.check-fill.ok { background: var(--ok); }
+.check-fill.warn { background: var(--warn); }
+@media (max-width: 800px) {
+  .check-body { grid-template-columns: 1fr; padding: 12px; }
+  .check-map { max-width: 300px; margin: 0 auto; }
+}

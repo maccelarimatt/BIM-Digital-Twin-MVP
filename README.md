@@ -239,11 +239,35 @@ more than 90° on the spot is not seen). On synthetic people drawn through the
 calibration, positions are within about 0.15 m across the room and 0.1 m
 along the walls, and headings within about 10°. Capture the reference with
 nobody in the room (**Capture camera reference** on the VLC Room page; the
-light-sensing reference also refreshes it), and again, with a refit of the
-calibration, if the camera is moved. It needs OpenCV (`sudo apt install
+light-sensing reference also refreshes it). The camera hangs from a fixed
+point but turns on its mount when knocked (6° between 20 and 23 November, 3°
+more by the 24th). **Re-align camera** measures such a turn against the
+reference from the room's fixed features (walls, floor fittings, columns,
+the fire extinguisher), corrects the pose and turns the reference to match,
+with anyone in the room; capturing a new reference checks for a turn first.
+Corrected poses are kept in `data/vlc/camera-pose.json`. If the camera is
+moved rather than turned (it says so), the pose needs refitting. It needs OpenCV (`sudo apt install
 python3-opencv`, included in `setup.sh`) and runs about twice a second while
 the VLC Room page or the room in 3D is open. The team's later RAPiD detector is not ported: it needs
 PyTorch and 235 MB of non-commercially licensed weights.
+
+**Camera check of light sensing** (`pysim/vlc_camera_check.py`, a card on the
+VLC Room page) uses the camera instead of hand-made captures on three marks.
+While recording, every second the photodiodes' mean and AC RMS are stored with
+what the camera saw: one person at a tracked position, or nobody (kept once
+every 5 s as an empty-room reading). Seconds the camera is unsure of are
+skipped and counted. Each reading is compared with the empty-room readings
+nearest in time, so slow lighting changes are absorbed, and a photodiode stuck
+at a rail is left out. **Evaluate** tests a k-nearest-neighbour estimate of
+position (and of whether anybody is there) against the camera on two-minute
+spells held out in turn, and compares its error with simply guessing the
+average position: the verdict is *works*, *coarse*, *no position
+information* or *not enough data* (it needs 300 s of one person over at
+least four spells and six half-metre floor squares, and 40 empty-room
+readings). **Live estimate** then shows the light-sensing position beside the
+camera's on a plan of the room. The camera is good to about a third of a
+metre, so smaller errors are not resolved. Recordings stay in
+`data/vlc/camera_check/`.
 
 The **VLC Room** page shows every photodiode live and trains the position
 model; **Room in 3D** shows the room model with the photodiodes, standing
