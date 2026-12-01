@@ -4,14 +4,14 @@
 #
 # Usage:
 #   ./autostart.sh enable [--now] [run.sh options]
-#                           # install the bidvest-twin boot service; run.sh
-#                           # options default to --no-docker (live sensors and
-#                           # plugs). --now also starts it immediately.
+#                           # install the bidvest-twin boot service (run.sh
+#                           # options: --no-hotspot). --now also starts it
+#                           # immediately.
 #   ./autostart.sh disable  # stop the service and remove it from boot
 #   ./autostart.sh status   # show whether it is running, plus recent log lines
 #
 # Settings that run.sh reads from the environment (PORT, HOTSPOT_SSID,
-# HOTSPOT_PASSWORD, WIFI_INTERFACE, TWIN_DOMAIN) are saved into the service
+# HOTSPOT_PASSWORD, HOTSPOT_EXTRA_ADDRESS, HOTSPOT_PIN_CLIENT, WIFI_INTERFACE, TWIN_DOMAIN) are saved into the service
 # when set while running `enable`.
 #
 # Follow the live log with: journalctl -u bidvest-twin -f
@@ -22,7 +22,7 @@ readonly REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SERVICE_NAME=bidvest-twin
 readonly UNIT_FILE="/etc/systemd/system/$SERVICE_NAME.service"
 readonly SUDOERS_FILE="/etc/sudoers.d/$SERVICE_NAME"
-readonly SETTINGS=(PORT HOTSPOT_SSID HOTSPOT_PASSWORD WIFI_INTERFACE TWIN_DOMAIN)
+readonly SETTINGS=(PORT HOTSPOT_SSID HOTSPOT_PASSWORD HOTSPOT_EXTRA_ADDRESS HOTSPOT_PIN_CLIENT WIFI_INTERFACE TWIN_DOMAIN)
 
 die() {
   printf 'Error: %s\n' "$*" >&2
@@ -46,11 +46,11 @@ enable_service() {
   for arg in "$@"; do
     case "$arg" in
       --now) start_now=true ;;
-      --no-docker|--no-hotspot) run_args+=("$arg") ;;
+      --no-docker) ;;  # accepted for older instructions; there is no Docker any more
+      --no-hotspot) run_args+=("$arg") ;;
       *) die "Unknown option: $arg" ;;
     esac
   done
-  (( ${#run_args[@]} )) || run_args=(--no-docker)
 
   command -v systemctl >/dev/null 2>&1 || die "systemd is required."
   (( EUID != 0 )) || die "Run this as your normal user (not with sudo); the site runs as that user."
@@ -58,10 +58,7 @@ enable_service() {
   [[ "$REPO_DIR" =~ ^[A-Za-z0-9/._-]+$ ]] || die \
     "The repository path ($REPO_DIR) must not contain spaces or special characters."
 
-  local user=$USER docker_deps="" env_lines="" name
-  if [[ " ${run_args[*]} " != *" --no-docker "* ]]; then
-    docker_deps=$'\nWants=docker.service\nAfter=docker.service'
-  fi
+  local user=$USER env_lines="" name
   for name in "${SETTINGS[@]}"; do
     [[ -n "${!name:-}" ]] && env_lines+=$'\n'"Environment=$(systemd_quote "$name=${!name}")"
   done
@@ -77,7 +74,7 @@ Description=Bidvest digital twin (hotspot, smart-plug broker and web server)
 # Wait for the usual Wi-Fi so the hotspot can share its channel. Stopping is
 # the reverse order, so the hotspot is torn down while NetworkManager is up.
 Wants=network-online.target
-After=network-online.target NetworkManager.service avahi-daemon.service$docker_deps
+After=network-online.target NetworkManager.service avahi-daemon.service
 
 [Service]
 Type=simple

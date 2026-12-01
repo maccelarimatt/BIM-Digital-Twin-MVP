@@ -8,10 +8,14 @@
  * allocated to each station (or to each of its four instruments when the
  * station is split); unallocated stations are grey. Clicking a station
  * opens it in the sidebar's station panel, which shows its readings and
- * switches its plugs.
+ * switches its plugs. The "DSL Lab" label by the VLC room, and the "VLC
+ * Room" label in it, open the labels of that area's devices, each on a plug
+ * of its own (areaLayer.ts); clicking one opens it in the same panel. The
+ * room's desk equipment and power cables follow its power chain.
  *
  * The "Labels" dropdown in the top-right corner of the 3D view limits the
- * labels to stations in chosen states (remembered per browser), and the
+ * labels to stations and area devices in chosen states (remembered per
+ * browser), and the
  * sidebar's "Power status" legend edits the shared in-use threshold and
  * colours (statusSettings.ts).
  *
@@ -26,9 +30,12 @@ import * as THREE from "three";
 import {
   COMPONENTS,
   STATION_COUNT,
+  AREAS,
+  allAreaStates,
   stationStates,
   type WorkstationStatus,
 } from "../data/workstations";
+import { mountAreaLayer, type AreaLayer } from "../areaLayer";
 import { onPlugs, saveStatusSettings } from "../plugsClient";
 import { applyArchitecturalStyling } from "../sceneMaterials";
 import {
@@ -45,6 +52,8 @@ import {
   statusSettings,
 } from "../statusSettings";
 import { bootViewer, loadIfc } from "../viewer";
+import { onVlc, vlcSummary, vlcUnreachable } from "../vlcClient";
+import { addVlcRoomToLab } from "../vlcRoomInLab";
 
 /** States of a plug that is reporting, grouped under "Online plugs". */
 const ONLINE: readonly WorkstationStatus[] = ["on", "idle", "off"];
@@ -109,6 +118,14 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
         </div>
       </header>
       <section class="info-block" id="twin-station" aria-label="Selected workstation"></section>
+      <section class="info-block" aria-label="VLC room">
+        <div class="station-legend-title">VLC room · north-east pocket</div>
+        <div class="muted" id="twin-vlc">Waiting for the Pi…</div>
+        <div class="twin-vlc-links">
+          <a class="btn" href="#/room">Room in 3D</a>
+          <a class="btn" href="#/sensing">Sensing</a>
+        </div>
+      </section>
       <section class="info-block station-legend" aria-label="Workstation power status legend">
         <div class="station-legend-head">
           <div class="station-legend-title">Power status</div>
@@ -160,26 +177,55 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   `;
 
   let layer: StationLayer | null = null;
+  let areas: AreaLayer[] = [];
+  // A station or area device id; each layer highlights it if it is one of
+  // its own and clears its highlight otherwise.
   let selected: string | null = null;
+  const highlight = (id: string | null) => {
+    layer?.select(id);
+    for (const area of areas) area.select(id);
+  };
   const panel = mountStationPanel(
     root.querySelector<HTMLElement>("#twin-station")!,
-    (stationId) => {
-      selected = stationId;
-      layer?.select(stationId);
+    (id) => {
+      selected = id;
+      highlight(id);
     },
   );
+  const selectFromModel = (id: string) => {
+    selected = id;
+    highlight(id);
+    panel.show(id);
+  };
 
   const legend = mountLegend(root.querySelector<HTMLElement>(".station-legend")!);
   const filterBox = mountLabelFilter(
     root.querySelector<HTMLElement>(".label-filter")!,
-    (filter) => layer?.setFilter(filter),
+    (filter) => {
+      layer?.setFilter(filter);
+      for (const area of areas) area.setFilter(filter);
+    },
   );
+
+  const vlcLine = root.querySelector<HTMLElement>("#twin-vlc")!;
+  onVlc((s) => {
+    if (!s || vlcUnreachable()) {
+      vlcLine.textContent = "The Pi is not answering.";
+      return;
+    }
+    const v = vlcSummary(s);
+    vlcLine.textContent = [
+      `${v.receiversLive}/${v.receiversExpected} wall receivers`,
+      v.cameraOnline ? "camera online" : "camera offline",
+      v.position ? `person at ${v.position}` : null,
+    ].filter(Boolean).join(" · ");
+  });
 
   const allocated = root.querySelector<HTMLElement>("#twin-allocated")!;
   onPlugs((s) => {
     const states = stationStates(s);
     allocated.textContent = `${states.filter((st) => st.plugCount > 0).length} of ${STATION_COUNT}`;
-    filterBox.count(states.map(stationPlugStatuses));
+    filterBox.count([...states.map(stationPlugStatuses), ...allAreaStates(s).map((d) => [d.status])]);
     legend.refresh();
   });
 
@@ -191,23 +237,31 @@ export async function mountTwinPage(root: HTMLElement): Promise<void> {
   if (loaded) {
     const fragments = handles.components.get(OBC.FragmentsManager);
     await applyArchitecturalStyling(loaded.model, fragments.core);
+    // The VLC room in the north-east pocket (room and desk, no sensing
+    // hardware), and the device labels of it and the DSL Lab beside it.
+    const zoom = zoomToTableOnPhones(handles.world.camera.controls);
+    const vlcArea = await addVlcRoomToLab(handles.scene, loaded.model);
+    onPlugs(vlcArea.update);
+    areas = AREAS.map((area) => mountAreaLayer(
+      { overlayGroup: handles.overlayGroup, onOpen: zoom, onSelect: selectFromModel },
+      area.id,
+      vlcArea.anchors[area.id],
+    ));
+    for (const area of areas) area.setFilter(filterBox.filter());
     // Attach table summaries and IFC-positioned workstation labels after
     // the model geometry is styled.
     layer = await mountStationLayer(
       {
         overlayGroup: handles.overlayGroup,
         fragments: fragments.core,
-        onSelect: (stationId) => {
-          selected = stationId;
-          panel.show(stationId);
-        },
-        onTableOpen: zoomToTableOnPhones(handles.world.camera.controls),
+        onSelect: selectFromModel,
+        onTableOpen: zoom,
       },
       loaded.model,
     );
     layer?.setFilter(filterBox.filter());
-    // A station picked from the panel while the model was loading.
-    if (selected) layer?.select(selected);
+    // A station or device picked from the panel while the model was loading.
+    if (selected) highlight(selected);
   }
 }
 
@@ -410,8 +464,8 @@ function mountLabelFilter(
 
   return {
     filter,
-    /** Stations with a plug in each state (a split station counts once
-     * per state its instrument plugs are in). */
+    /** Stations and area devices with a plug in each state (a split
+     * station counts once per state its instrument plugs are in). */
     count(stations) {
       const n = (pred: (statuses: WorkstationStatus[]) => boolean) =>
         String(stations.filter(pred).length);

@@ -1,50 +1,25 @@
 # pysim/
 
-Static-file server for the electronics-lab digital twin.
+The twin's web server. One Python process serves the built dashboard
+(`frontend/dist/`) and every JSON API; `run.sh` starts it on the Pi.
 
-## What lives here
+| File | What it does |
+| --- | --- |
+| `server.py` | HTTP server, routes and startup |
+| `sensors.py` | BME280 over I2C and the lab's Pi camera |
+| `plugs.py` | Tasmota smart plugs over MQTT, plug setup, station allocations |
+| `status_settings.py` | station colours and the in-use threshold |
+| `assistant.py` | help chatbot, answering from a live snapshot of the lab |
+| `vlc.py` | VLC room ESPs over MQTT (see `../vlc_firmware/PROTOCOL.md`) |
+| `vlc_waveforms.py` | photodiode plots, statistics and frequency estimates |
+| `vlc_position.py` | light-sensing position model (training and live prediction) |
+| `vlc_camera.py`, `vlc_people.py` | VLC ceiling camera stills and people tracking |
+| `static/` | placeholder page, served only when the frontend is not built |
 
-- `server.py` — a small `http.server`-based HTTP server that serves
-  the built frontend bundle at `frontend/dist/`, plus a `/health`
-  endpoint for liveness probes. Reads `$PORT` and binds `0.0.0.0`
-  when set; otherwise binds
-  `localhost` on port 8000 for local dev.
-- `requirements.txt` — currently empty. The runtime is stdlib only.
+Dependencies come from apt (`../setup.sh`): numpy, OpenCV, paho-mqtt and
+picamera2. Every hardware source is optional and reports itself as
+unavailable when missing, so the server also runs on a laptop:
 
-## What used to live here
-
-Earlier revisions of this project shipped an apartment behavioural
-simulator (`model.py`) alongside a WebSocket that streamed live state
-to the frontend. That has been removed: the model and the domain have
-shifted to the electronics lab, and there is no live simulator in
-this build. Live values come from the host's sensors (`sensors.py`) and
-the smart plugs allocated to workstations (`plugs.py`); anything without
-a source is shown as having no data.
-
-When real telemetry lands, the intended path is the MQTT pipeline
-scaffolded under `iot/` — not a Python WebSocket in this process.
-
-## Local usage
-
-```powershell
-python pysim/server.py
+```bash
+python3 pysim/server.py          # http://localhost:8000/
 ```
-
-Serves `http://localhost:8000/`. If `frontend/dist/` exists it serves
-the built bundle; otherwise it falls back to `pysim/static/` (a
-minimal placeholder page).
-
-For live dev with hot module reload, run Vite instead:
-
-```powershell
-cd frontend
-npm run dev
-```
-
-Vite serves the app on `http://localhost:5173/`. `pysim/server.py` is
-only needed for the production-style single-URL Docker build.
-
-## Container runtime
-
-`pysim/server.py` is the `CMD` in the project `Dockerfile`. It serves
-the built frontend on the port supplied through `$PORT`.

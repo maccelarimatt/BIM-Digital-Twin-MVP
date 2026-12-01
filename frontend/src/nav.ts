@@ -3,15 +3,18 @@
  * the logo, over an indigo navigation bar with the page tabs.
  */
 
-import { ROUTES, currentRoute, navigate, onRouteChange, type Route } from "./router";
+import { navigate, NAV_ROUTES, onRouteChange, type Route } from "./router";
 import { readTheme, toggleTheme } from "./theme";
 
-const TAB_LABELS: Record<Route, string> = {
+const TAB_LABELS: Partial<Record<Route, string>> = {
   overview: "Overview",
-  assets: "Assets",
-  plugs: "Smart Plugs",
   twin: "Digital Twin",
+  sensing: "VLC Room",
+  assets: "Assets & Plugs",
 };
+
+/** The tab highlighted for a route that has none of its own. */
+const TAB_OF: Partial<Record<Route, Route>> = { room: "sensing" };
 
 // Small inline SVGs -- lighter than pulling in an icon library, and
 // they inherit `currentColor` so they follow the theme automatically.
@@ -37,7 +40,7 @@ export function mountNav(container: HTMLElement): void {
       </div>
     </div>
     <nav class="nav-tabs" role="tablist">
-      ${ROUTES.map((r) => `
+      ${NAV_ROUTES.map((r) => `
         <button class="nav-tab" role="tab" data-route="${r}">${TAB_LABELS[r]}</button>
       `).join("")}
     </nav>
@@ -52,8 +55,9 @@ export function mountNav(container: HTMLElement): void {
     btn.addEventListener("click", () => navigate(btn.dataset.route as Route));
   });
   onRouteChange((route) => {
+    const tab = TAB_OF[route] ?? route;
     container.querySelectorAll<HTMLButtonElement>(".nav-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.route === route);
+      btn.classList.toggle("active", btn.dataset.route === tab);
     });
   });
 
@@ -62,10 +66,6 @@ export function mountNav(container: HTMLElement): void {
     toggleTheme();
     themeBtn.querySelector(".theme-icon")!.innerHTML = themeIcon();
   });
-
-  // Initial highlight for the current route.
-  const route = currentRoute();
-  container.querySelector<HTMLButtonElement>(`[data-route="${route}"]`)?.classList.add("active");
 }
 
 function themeIcon(): string {

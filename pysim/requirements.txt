@@ -1,6 +1,0 @@
-# pysim now serves the built frontend bundle over HTTP only.
-# The WebSocket simulator has been removed; there are no runtime
-# Python dependencies beyond the standard library.
-#
-# This file is kept so the Dockerfile / render.yaml don't have to
-# special-case a missing requirements.txt.

@@ -19,15 +19,18 @@ Getting a new plug onto that network ("initialising" it) has two stages:
 
 Both run as background jobs the GUI polls, since stage 1 takes about a
 minute. Everything degrades to `available: false` when paho-mqtt or the
-broker is missing, as in the Docker and Render builds.
+broker is missing (a machine without them, say).
 
 Initialised plugs are allocated to lab workstations. By default a
 station is one unit on one plug; a station can instead be split into its
 four instruments (multimeter, oscilloscope, DC power supply, function
 generator), each on its own plug. Allocation targets are therefore either
-"workstation_NN" or "workstation_NN:<component>". Allocations and the set
-of split stations are saved to STATION_PLUGS_FILE so they survive a
-restart. Toggling a station between the two modes keeps the allocations
+"workstation_NN" or "workstation_NN:<component>". The devices of the DSL
+Lab (the work area by the VLC room) and of the VLC room itself are targets
+of their own, one plug each, named in AREA_DEVICES. The VLC room's mains,
+UPS, PC and monitor plugs form a power chain (power_chain.py) whose state
+and alerts ride along with status(). Allocations and the set of split stations are saved
+to STATION_PLUGS_FILE so they survive a restart. Toggling a station between the two modes keeps the allocations
 of the other mode, so switching back restores them.
 """
 
@@ -54,6 +57,8 @@ try:
     import paho.mqtt.client as mqtt
 except ImportError:  # pragma: no cover - depends on the host
     mqtt = None
+
+import power_chain
 
 
 logger = logging.getLogger("pysim.plugs")
@@ -92,6 +97,11 @@ STATION_COUNT = 90
 STATION_RE = re.compile(r"^workstation_(\d{2})$")
 COMPONENTS = ("multimeter", "oscilloscope", "power_supply", "function_generator")
 TARGET_RE = re.compile(r"^(workstation_\d{2})(?::(" + "|".join(COMPONENTS) + r"))?$")
+# Mirrors DSL_DEVICES and VLC_ROOM_DEVICES in frontend/src/data/workstations.ts.
+# The room lights keep their original "dsl_" id so saved allocations stay.
+DSL_DEVICES = ("dsl_monitor_1", "dsl_monitor_2", "dsl_oscilloscope")
+VLC_ROOM_DEVICES = ("vlc_mains", "vlc_ups", "vlc_pc", "vlc_monitor", "dsl_vlc_lights")
+AREA_DEVICES = DSL_DEVICES + VLC_ROOM_DEVICES
 STATION_PLUGS_FILE = Path(os.environ.get(
     "STATION_PLUGS_FILE",
     Path(__file__).resolve().parent.parent / "data" / "station_plugs.json",
@@ -213,6 +223,8 @@ class PlugManager:
                 self._merge(plug, data)
                 if suffix == "STATE" and str(data.get("Time", "")).startswith("1970"):
                     self._set_clock(client, topic)
+        # Stamp and log power alerts as they happen, not only when polled.
+        self.power_status()
 
     @staticmethod
     def _set_clock(client, topic: str) -> None:
@@ -287,7 +299,15 @@ class PlugManager:
             "plugs": plugs,
             "stations": stations,
             "split": split,
+            "power_chain": power_chain.tracker.stamp(power_chain.evaluate(plugs, stations)),
         }
+
+    def power_status(self) -> dict:
+        """The VLC room's power chain and alerts (power_chain.py)."""
+        with self._lock:
+            plugs = [dict(p) for p in self._plugs.values()]
+            stations = dict(self._stations)
+        return power_chain.tracker.stamp(power_chain.evaluate(plugs, stations))
 
     def _known(self, topic: str) -> None:
         if not TOPIC_RE.match(topic) or topic not in self._plugs:
@@ -331,6 +351,8 @@ class PlugManager:
 
     @classmethod
     def _valid_target(cls, target: str) -> bool:
+        if target in AREA_DEVICES:
+            return True
         m = TARGET_RE.match(target)
         return bool(m) and cls._valid_station(m.group(1))
 
@@ -510,7 +532,7 @@ class PlugManager:
         if not m:
             raise ValueError("not a Tasmota setup network")
         if not RADIO_HELPER:
-            raise SetupError("automatic setup needs the server started by ./run.sh --no-docker")
+            raise SetupError("automatic setup needs the server started by ./run.sh")
         if not HOTSPOT_SSID or not HOTSPOT_PASSWORD:
             raise SetupError("hotspot credentials are not configured")
         return self._spawn("setup", self._run_setup, ssid, m.group(1).upper(), _clean_name(name),

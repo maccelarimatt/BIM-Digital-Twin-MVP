@@ -1,18 +1,23 @@
 /**
- * Minimal hash-based router. Four routes.
+ * Minimal hash-based router. NAV_ROUTES are the header tabs; "room" (the
+ * VLC room in 3D) is opened from the VLC Room and Digital Twin pages.
  *
  * Using hash rather than history-API paths keeps the deploy story
  * simple: no server rewrite rules needed, works over `file://`, works
  * behind any CDN.
  */
 
-export type Route = "overview" | "assets" | "plugs" | "twin";
-export const ROUTES: readonly Route[] = ["overview", "assets", "plugs", "twin"] as const;
-const DEFAULT: Route = "overview";
+export type Route = "overview" | "twin" | "sensing" | "room" | "assets";
+export const ROUTES: readonly Route[] = ["overview", "twin", "sensing", "room", "assets"];
+export const NAV_ROUTES: readonly Route[] = ["overview", "twin", "sensing", "assets"];
+
+/** Old links: the Smart Plugs page is now part of Assets & Plugs. */
+const ALIASES: Record<string, Route> = { plugs: "assets" };
 
 export function currentRoute(): Route {
   const raw = location.hash.replace(/^#\/?/, "");
-  return (ROUTES as readonly string[]).includes(raw) ? (raw as Route) : DEFAULT;
+  if (raw in ALIASES) return ALIASES[raw];
+  return (ROUTES as readonly string[]).includes(raw) ? (raw as Route) : ROUTES[0];
 }
 
 export function navigate(route: Route): void {

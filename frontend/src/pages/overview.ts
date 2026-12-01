@@ -1,10 +1,10 @@
 /**
  * Overview page -- analytics dashboard.
  *
- * Every figure here is live or explicitly absent. Temperature, pressure,
- * humidity and the camera come from the host's hardware (see
- * pysim/sensors.py); workstation power comes from the smart plugs
- * allocated to stations (see plugsClient.ts). Where no sensor is
+ * Every figure here is live or explicitly absent. Temperature, pressure
+ * and humidity come from the host's BME280 (see pysim/sensors.py); workstation power comes from the smart plugs
+ * allocated to stations (see plugsClient.ts); the VLC room's figures
+ * come from its ESPs and camera (see vlcClient.ts). Where no sensor is
  * attached or no reading has arrived, the card says so instead of
  * showing a value.
  */
@@ -29,7 +29,7 @@ import {
   stationStates,
   type StationState,
 } from "../data/workstations";
-import { latestPlugs, onPlugs, type PlugStatus } from "../plugsClient";
+import { latestPlugs, onPlugs, type PlugStatus, type PowerChain } from "../plugsClient";
 import { statusColour } from "../statusSettings";
 import {
   type Telemetry,
@@ -38,6 +38,7 @@ import {
   recordTemperature,
   temperatureHistory,
 } from "../telemetry";
+import { latestVlc, onVlc, vlcSummary, vlcUnreachable, type VlcStatus } from "../vlcClient";
 
 Chart.register(
   BarController, BarElement, CategoryScale,
@@ -125,10 +126,6 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
           : "No readings from allocated plugs",
     },
     {
-      key: "lux", label: "Ambient luminescence", value: NO_VALUE,
-      status: "normal", sub: "No light sensor connected",
-    },
-    {
       key: "stations", label: "Active workstations",
       value: allocated.length ? `${active}/${allocated.length}` : NO_VALUE,
       status: offline ? "warning" : "normal",
@@ -146,7 +143,7 @@ function plugKpis(s: PlugStatus | null, states: StationState[]): Kpi[] {
       key: "allocated", label: "Stations with a plug",
       value: `${allocated.length}/${STATION_COUNT}`,
       status: "normal",
-      sub: allocated.length ? "Allocated on the Smart Plugs page" : "No data until plugs are allocated",
+      sub: allocated.length ? "Allocated on the Assets & Plugs page" : "No data until plugs are allocated",
     },
   ];
 }
@@ -179,6 +176,21 @@ export function mountOverviewPage(root: HTMLElement): void {
 
       <div id="kpi-row" class="kpi-row"></div>
 
+      <section class="card vlc-summary">
+        <header class="card-header">
+          <div>
+            <h3>VLC Room</h3>
+            <div class="card-sub">LightNet-Sense · wall photodiodes, ceiling camera and the desk's power chain</div>
+          </div>
+          <div class="page-actions">
+            <span class="pill pill-neutral" id="vlc-summary-pill">Connecting…</span>
+            <a class="btn" href="#/sensing">Sensing</a>
+            <a class="btn" href="#/room">Room in 3D</a>
+          </div>
+        </header>
+        <div class="kpi-row" id="vlc-summary-kpis"></div>
+      </section>
+
       <div class="grid-2">
         <section class="card chart-card">
           <header class="card-header">
@@ -210,19 +222,6 @@ export function mountOverviewPage(root: HTMLElement): void {
       </div>
 
       <div class="grid-2">
-        <section class="card chart-card">
-          <header class="card-header">
-            <div>
-              <h3>Luminescence levels</h3>
-              <div class="card-sub">Light sensor</div>
-            </div>
-            <span class="pill pill-neutral">No sensor</span>
-          </header>
-          <div class="chart-body">
-            <div class="empty-state">No light sensor connected</div>
-          </div>
-        </section>
-
         <section class="card">
           <header class="card-header">
             <div>
@@ -232,22 +231,6 @@ export function mountOverviewPage(root: HTMLElement): void {
             <span class="pill pill-neutral">Not connected</span>
           </header>
           <div class="empty-state">No lighting controllers connected</div>
-        </section>
-      </div>
-
-      <div class="grid-2">
-        <section class="card">
-          <header class="card-header">
-            <div>
-              <h3>Lab camera</h3>
-              <div class="card-sub" id="camera-sub">Raspberry Pi camera · stills</div>
-            </div>
-            <span class="pill pill-neutral" id="camera-pill">Offline</span>
-          </header>
-          <div class="camera-frame">
-            <img id="camera-img" alt="Live still from the lab camera" hidden>
-            <div class="camera-empty" id="camera-empty">No camera connected</div>
-          </div>
         </section>
 
         <section class="card">
@@ -265,7 +248,6 @@ export function mountOverviewPage(root: HTMLElement): void {
 
   installTemperatureChart(root);
   installPowerChart(root);
-  installCamera(root);
 
   // Canvas text is rasterised with whatever font is ready at draw time,
   // so charts drawn before Roboto Condensed arrives keep the fallback.
@@ -278,14 +260,85 @@ export function mountOverviewPage(root: HTMLElement): void {
     if (bme.available && bme.temperature_c !== undefined) recordTemperature(bme.temperature_c);
     refreshKpis(root);
     refreshTemperatureChart(root, t);
-    refreshCamera(root, t);
     refreshHardwareList(root);
   });
   onPlugs(() => {
     refreshKpis(root);
     refreshPowerChart(root);
     refreshHardwareList(root);
+    refreshVlcSummary(root, latestVlc());
   });
+  onVlc((s) => {
+    refreshVlcSummary(root, s);
+    refreshHardwareList(root);
+  });
+}
+
+/** The VLC room's mains -> UPS -> PC/monitor chain (pysim/power_chain.py). */
+function roomPowerKpi(plugs: PlugStatus | null): Kpi {
+  const chain = plugs?.power_chain;
+  const base = { key: "vlc-power", label: "Room power" };
+  if (!chain || chain.mode === "unmonitored") {
+    return { ...base, value: NO_VALUE, status: "normal", sub: "Mains, UPS, PC and monitor plugs not allocated" };
+  }
+  const by: Record<PowerChain["mode"], [string, KpiStatus, string]> = {
+    mains: ["Mains", "normal", "UPS on mains, PC and monitor powered"],
+    battery: ["Battery", "warning", "Mains lost: the UPS is powering the PC and monitor"],
+    ups_lost: ["UPS out", "critical", "UPS output lost: PC and monitor have no power"],
+    blackout: ["No power", "critical", "No mains and no UPS output"],
+    unknown: ["Partial", "normal", "Some links have no plug"],
+    unmonitored: [NO_VALUE, "normal", ""],
+  };
+  const [value, status, sub] = by[chain.mode];
+  return { ...base, value, status, sub };
+}
+
+function refreshVlcSummary(root: HTMLElement, s: VlcStatus | null): void {
+  const pill = root.querySelector<HTMLElement>("#vlc-summary-pill")!;
+  const reachable = !!s && !vlcUnreachable();
+  const v = reachable ? vlcSummary(s) : null;
+  const boards = v ? v.receiversLive : 0;
+  const expected = v?.receiversExpected ?? 4;
+  pill.className = `pill ${!v ? "pill-warn" : boards === expected ? "pill-ok" : boards ? "pill-warn" : "pill-neutral"}`;
+  pill.textContent = !v ? "Pi not answering" : boards ? `${boards}/${expected} boards live` : "No boards reporting";
+
+  const kpis: Kpi[] = [
+    {
+      key: "vlc-rx", label: "Wall receivers live",
+      value: v ? `${v.receiversLive}/${v.receiversExpected}` : NO_VALUE,
+      status: !v || v.receiversLive === v.receiversExpected ? "normal" : v.receiversLive ? "warning" : "critical",
+      sub: "BPW34 photodiodes · 4,000 samples/s",
+    },
+    {
+      key: "vlc-camera", label: "Room camera",
+      value: v ? (v.cameraOnline ? "Online" : "Offline") : NO_VALUE,
+      status: v && !v.cameraOnline ? "warning" : "normal",
+      sub: v?.cameraOnline ? "Ceiling camera Pi over MQTT" : "Camera Pi not on the twin's Wi-Fi",
+    },
+    {
+      key: "vlc-position", label: "Light-sensing position",
+      value: v?.position ?? NO_VALUE, status: "normal",
+      sub: v?.position ? "Live prediction" : "Live prediction is off",
+    },
+    roomPowerKpi(latestPlugs()),
+  ];
+  root.querySelector<HTMLElement>("#vlc-summary-kpis")!.innerHTML = kpis.map((k) => `
+    <article class="kpi-card kpi-${k.status}">
+      <header class="kpi-header">
+        <div class="kpi-label">${k.label}</div>
+        <span class="status-dot status-${k.status}" title="${k.status}"></span>
+      </header>
+      <div class="kpi-value">
+        <span class="kpi-num">${escapeText(k.value)}</span>
+        ${k.unit ? `<span class="kpi-unit">${k.unit}</span>` : ""}
+      </div>
+      <div class="kpi-sub">${escapeText(k.sub)}</div>
+    </article>
+  `).join("");
+}
+
+function escapeText(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
 function refreshKpis(root: HTMLElement): void {
@@ -445,80 +498,33 @@ function refreshPowerChart(root: HTMLElement): void {
 }
 
 // ---------------------------------------------------------------------
-// Camera + hardware status
+// Hardware status
 // ---------------------------------------------------------------------
-
-const CAMERA_REFRESH_MS = 1000;
-let cameraLive = false;
-let cameraTimer: number | undefined;
-let requestFrame: () => void = () => {};
-
-function installCamera(root: HTMLElement): void {
-  const img = root.querySelector<HTMLImageElement>("#camera-img")!;
-  const empty = root.querySelector<HTMLElement>("#camera-empty")!;
-
-  const schedule = (ms: number) => {
-    window.clearTimeout(cameraTimer);
-    cameraTimer = window.setTimeout(requestFrame, ms);
-  };
-
-  // Each frame is requested only after the previous one settles, so a
-  // slow link never builds a queue of in-flight snapshots.
-  requestFrame = () => {
-    if (!cameraLive) return;
-    if (document.hidden || root.offsetParent === null) {
-      schedule(CAMERA_REFRESH_MS);
-      return;
-    }
-    img.src = `/api/camera/snapshot.jpg?t=${Date.now()}`;
-  };
-
-  img.addEventListener("load", () => {
-    img.hidden = false;
-    empty.hidden = true;
-    schedule(CAMERA_REFRESH_MS);
-  });
-  img.addEventListener("error", () => schedule(CAMERA_REFRESH_MS * 3));
-}
-
-function refreshCamera(root: HTMLElement, t: Telemetry): void {
-  const cam = t.sensors.camera;
-  const pill = root.querySelector<HTMLElement>("#camera-pill")!;
-  const sub = root.querySelector<HTMLElement>("#camera-sub")!;
-  pill.className = `pill ${cam.available ? "pill-ok" : "pill-neutral"}`;
-  pill.textContent = cam.available ? "Live" : "Offline";
-  sub.textContent = cam.available
-    ? `Raspberry Pi camera · ${cam.model ?? "unknown"} · ~1 frame/s`
-    : "Raspberry Pi camera · stills";
-
-  if (cam.available && !cameraLive) {
-    cameraLive = true;
-    requestFrame();
-  } else if (!cam.available && cameraLive) {
-    cameraLive = false;
-    window.clearTimeout(cameraTimer);
-    root.querySelector<HTMLImageElement>("#camera-img")!.hidden = true;
-    root.querySelector<HTMLElement>("#camera-empty")!.hidden = false;
-  }
-}
 
 function refreshHardwareList(root: HTMLElement): void {
   const t = latestTelemetry();
   const bme = t.sensors.bme280;
-  const cam = t.sensors.camera;
   const s = latestPlugs();
   const plugs = s?.plugs ?? [];
   const online = plugs.filter((p) => p.online).length;
   const rows: [string, boolean, string][] = [
     ["BME280", bme.available,
       bme.available ? `${bme.chip} at ${bme.address} on I2C bus 1` : bme.error ?? "Not detected"],
-    ["Camera", cam.available,
-      cam.available ? `${cam.model} via picamera2` : cam.error ?? "Not detected"],
-    ["Light sensor", false, "Not detected"],
     ["Smart plugs", !!s?.available && online > 0,
       !s?.available ? s?.error ?? "Not available"
         : plugs.length ? `${online} of ${plugs.length} online via MQTT` : "Broker connected · no plugs yet"],
   ];
+  const vlc = latestVlc();
+  if (vlc) {
+    const live = vlc.receivers.filter((r) => r.status === "live").length;
+    rows.push(
+      ["VLC wall receivers", live > 0, `${live} of 4 live via MQTT`],
+      ["VLC room camera", vlc.camera.online && !vlc.camera.fault,
+        !vlc.camera.online ? "Offline"
+          : vlc.camera.fault ? `Pi connected, camera not working: ${vlc.camera.fault}`
+          : "Online via MQTT"],
+    );
+  }
   // Error strings come from the server, so build nodes rather than HTML.
   const list = root.querySelector<HTMLElement>("#hw-list")!;
   list.replaceChildren(...rows.flatMap(([name, ok, detail]) => {

@@ -38,9 +38,10 @@ interface Message {
 
 const PAGE_NAMES: Record<Route, string> = {
   overview: "Overview",
-  assets: "Assets",
-  plugs: "Smart Plugs",
+  assets: "Assets & Plugs",
   twin: "Digital Twin",
+  sensing: "VLC Sensing",
+  room: "VLC Digital Twin",
 };
 
 const SUGGESTIONS = [
@@ -150,7 +151,7 @@ export function mountAssistant(host: HTMLElement): void {
       else setState("online");
     } catch {
       modelText.textContent = "";
-      setState("offline", "This server has no assistant. Start the site with ./run.sh --no-docker.");
+      setState("offline", "This server has no assistant. Start the site with ./run.sh.");
     }
   }
 

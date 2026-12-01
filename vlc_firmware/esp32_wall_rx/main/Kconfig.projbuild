@@ -1,0 +1,16 @@
+menu "LightNet-Sense wall receiver"
+    config LNS_RX_LEFT_GPIO
+        int "LEFT photodiode GPIO (ADC1: 1-10)"
+        range 1 10
+        default 10
+    config LNS_RX_RIGHT_GPIO
+        int "RIGHT photodiode GPIO (ADC1: 1-10)"
+        range 1 10
+        default 9
+    config LNS_RX_SAMPLE_RATE_HZ
+        int "Samples per second per photodiode"
+        range 1000 10000
+        default 4000
+        help
+            Must be a multiple of 10: a block holds a tenth of a second.
+endmenu

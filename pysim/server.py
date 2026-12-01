@@ -9,6 +9,17 @@ Serves the built frontend bundle at frontend/dist/ over HTTP, plus:
   - /api/plugs[...]             Tasmota smart plugs over MQTT (pysim/plugs.py)
   - /api/assistant[/chat]       help chatbot via a hosted model (pysim/assistant.py)
   - /api/settings/status        station status threshold and colours (pysim/status_settings.py)
+  - /api/vlc[...]               VLC room: wall photodiodes and the
+                                position model, over MQTT (pysim/vlc.py, pysim/vlc_position.py)
+  - /api/vlc/camera.jpg         still from the VLC room's ceiling camera (pysim/vlc_camera.py)
+  - /api/vlc/camera/reference   POST: empty-room reference for camera people tracking
+                                (pysim/vlc_people.py)
+  - /api/vlc/camera/realign     POST: the camera turned on its mount; update its pose
+                                and the reference (pysim/vlc_people.py)
+  - /api/vlc/check/...          POST record / live / evaluate / clear: light sensing
+                                labelled and checked by the camera (pysim/vlc_camera_check.py)
+  - /api/lights[...]            the room's LED beacons through the Internet of
+                                Light's Lights API (pysim/lights.py)
 
 Hardware is read by pysim/sensors.py and is entirely optional: with no
 sensors attached (a cloud deploy, or a container without device
@@ -16,13 +27,12 @@ access) the endpoints report `available: false` and the dashboard says
 so rather than showing invented values.
 
 Reading hardware requires access to /dev/i2c-N and the libcamera
-stack, so the Pi demo runs this process on the host -- see run.sh
---no-docker. Workstation power comes from the smart plug allocated to
+stack, so this process runs directly on the Pi (run.sh). Workstation power comes from the smart plug allocated to
 each station.
 
 Usage:
     python pysim/server.py              # dev, port 8000, localhost
-    PORT=8080 python pysim/server.py    # cloud host, binds 0.0.0.0
+    PORT=8080 python pysim/server.py    # $PORT set: binds 0.0.0.0
 """
 
 from __future__ import annotations
@@ -42,12 +52,18 @@ import socketserver
 import sys
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import assistant
+import lights
 import plugs
 import sensors
 import status_settings
+import vlc
+import vlc_camera
+import vlc_camera_check
+import vlc_people
+import vlc_position
 
 
 logger = logging.getLogger("pysim")
@@ -247,6 +263,40 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._send_json(assistant.status(fresh="fresh=1" in urlsplit(self.path).query))
             return
 
+        if path == "/api/vlc":
+            # ?window=<seconds> of waveform plot per photodiode (0 for none);
+            # &track=1 while a VLC room page is open runs camera people tracking.
+            query = parse_qs(urlsplit(self.path).query)
+            try:
+                window = float(query.get("window", ["0.1"])[0])
+            except ValueError:
+                window = 0.1
+            if query.get("track") == ["1"]:
+                vlc_people.people.watched()
+            self._send_json({**vlc.network.snapshot(window),
+                             "position": vlc_position.manager.status(),
+                             "camera": vlc_camera.camera.status(),
+                             "people": vlc_people.people.status(),
+                             "camera_check": vlc_camera_check.check.status()})
+            return
+
+        if path == "/api/lights":
+            self._send_json(lights.client.status())
+            return
+
+        if path == "/api/vlc/camera.jpg":
+            try:
+                frame = vlc_camera.camera.snapshot()
+            except vlc_camera.CameraError as exc:
+                self._send_json({"error": str(exc)}, http.HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            self.send_response(http.HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(frame)))
+            self.end_headers()
+            self.wfile.write(frame)
+            return
+
         if path.startswith("/api/plugs/jobs/"):
             try:
                 self._send_json(plugs.manager.job(path.rsplit("/", 1)[-1]))
@@ -367,8 +417,86 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except OSError as exc:
             self._send_json({"error": str(exc)}, http.HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def _vlc_action(self, action: str) -> None:
+        body = self._read_json()
+        if body is None:
+            self._send_json({"error": "expected a JSON body"}, http.HTTPStatus.BAD_REQUEST)
+            return
+        position = vlc_position.manager
+        try:
+            if action == "position/session":
+                self._send_json(position.new_session())
+            elif action == "position/capture":
+                label, split = str(body.get("label", "")), str(body.get("split", ""))
+                result = position.start_capture(label, split)
+                if split == "reference" and vlc_people.people.available:
+                    # The room is empty now, so refresh the camera reference
+                    # too; tracking simply keeps the old one if this fails.
+                    try:
+                        vlc_people.people.capture_reference()
+                    except (ValueError, vlc_camera.CameraError) as exc:
+                        logger.warning("Camera reference not refreshed: %s", exc)
+                self._send_json(result, http.HTTPStatus.ACCEPTED)
+            elif action == "check/record":
+                self._send_json(vlc_camera_check.check.set_recording(bool(body.get("running"))))
+            elif action == "check/live":
+                self._send_json(vlc_camera_check.check.set_live(bool(body.get("running"))))
+            elif action == "check/evaluate":
+                self._send_json(vlc_camera_check.check.run_evaluation())
+            elif action == "check/clear":
+                self._send_json(vlc_camera_check.check.clear())
+            elif action == "camera/reference":
+                self._send_json(vlc_people.people.capture_reference())
+            elif action == "camera/realign":
+                self._send_json(vlc_people.people.realign())
+            elif action == "position/undo":
+                self._send_json(position.undo_last())
+            elif action == "position/train":
+                self._send_json(position.train())
+            elif action == "position/live":
+                self._send_json(position.set_live(bool(body.get("running"))))
+            else:
+                self._send_json({"error": "unknown VLC action"}, http.HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
+        except vlc_position.Busy as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.CONFLICT)
+        except vlc_camera.CameraError as exc:
+            self._send_json({"error": f"Camera unavailable: {exc}"}, http.HTTPStatus.SERVICE_UNAVAILABLE)
+
+    def _lights_action(self, rest: list[str]) -> None:
+        """POST /api/lights/<id> {mode?, power?}, /<id>/identify, or
+        /<id>/transmit {bits, baud}."""
+        body = self._read_json()
+        if body is None:
+            self._send_json({"error": "expected a JSON body"}, http.HTTPStatus.BAD_REQUEST)
+            return
+        client = lights.client
+        try:
+            if len(rest) == 1:
+                self._send_json(client.change(rest[0], body.get("mode"), body.get("power")))
+            elif len(rest) == 2 and rest[1] == "identify":
+                self._send_json(client.identify(rest[0]))
+            elif len(rest) == 2 and rest[1] == "transmit":
+                self._send_json(client.transmit(rest[0], body.get("bits"), body.get("baud", 10)))
+            else:
+                self._send_json({"error": "unknown light action"}, http.HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, http.HTTPStatus.BAD_REQUEST)
+        except lights.LightsError as exc:
+            payload = {"error": str(exc)}
+            if exc.retry_after is not None:
+                payload["retry_after"] = exc.retry_after
+            self._send_json(payload, exc.status)
+
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        if path.startswith("/api/lights/"):
+            self._lights_action(path[len("/api/lights/"):].split("/"))
+            return
+        if path.startswith("/api/vlc/"):
+            self._vlc_action(path[len("/api/vlc/"):])
+            return
         if path == "/api/assistant/chat":
             self._assistant_chat()
             return
@@ -449,6 +577,10 @@ def main(argv: list[str] | None = None) -> int:
 
     handler_cls = functools.partial(Handler, directory=str(static_dir))
     plugs.manager.start()
+    vlc.network.start()
+    vlc_people.people.start()
+    vlc_camera_check.check.start()
+    lights.client.start()
 
     servers = [_Server((host, args.port), handler_cls) for host in args.host]
     for httpd, host in zip(servers, args.host):
@@ -463,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
         for httpd in servers:
             httpd.server_close()
         plugs.manager.stop()
+        vlc_position.manager.set_live(False)
+        vlc_camera_check.check.stop()
+        vlc_people.people.stop()
+        lights.client.stop()
+        vlc.network.stop()
         sensors.shutdown()
     return 0
 

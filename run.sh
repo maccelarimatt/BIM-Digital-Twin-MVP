@@ -4,28 +4,27 @@
 # only: the site, broker and plugs are reachable on the hotspot alone.
 #
 # Usage:
-#   ./run.sh               # build + serve in Docker (no sensor or plug access)
-#   ./run.sh --no-docker   # build + serve on the host: live BME280, camera, smart plugs
+#   ./run.sh               # build + serve: live BME280, cameras, smart plugs, VLC room
 #   ./run.sh --no-hotspot  # serve on this Pi only (http://localhost), no hotspot or plugs
+#
+# --no-docker is still accepted (and ignored) so older commands and boot
+# services keep working; the site always runs directly on the Pi.
 #
 # To start it automatically at boot, see ./autostart.sh.
 
 set -Eeuo pipefail
 
-USE_DOCKER=true
 USE_HOTSPOT=true
 for arg in "$@"; do
   case "$arg" in
-    --no-docker) USE_DOCKER=false ;;
+    --no-docker) ;;
     --no-hotspot) USE_HOTSPOT=false ;;
-    -h|--help) sed -n '2,11p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
   esac
 done
 
 readonly REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly IMAGE_NAME="bim-digital-twin-local"
-readonly CONTAINER_NAME="bim-digital-twin-local-$$"
 readonly RADIO_HELPER="$REPO_DIR/hotspot/radio.sh"
 readonly STATE_DIR=/run/bidvest-twin
 readonly HOTSPOT_ADDRESS=10.42.0.1
@@ -34,6 +33,10 @@ readonly MQTT_LOCAL_PORT=1884
 readonly HOTSPOT_SSID="${HOTSPOT_SSID:-BidvestTwinLab}"
 readonly HOTSPOT_PASSWORD="${HOTSPOT_PASSWORD:-BidvestTwin}"
 readonly WIFI_INTERFACE="${WIFI_INTERFACE:-wlan0}"
+# Optional extra hotspot address (CIDR); see hotspot/radio.sh.
+readonly HOTSPOT_EXTRA_ADDRESS="${HOTSPOT_EXTRA_ADDRESS:-}"
+# Optional: 1 holds the Wi-Fi client on its access point; see hotspot/radio.sh.
+readonly HOTSPOT_PIN_CLIENT="${HOTSPOT_PIN_CLIENT:-0}"
 readonly PORT="${PORT:-80}"
 readonly PI_HOSTNAME="$(hostname -s)"
 readonly TWIN_DOMAIN="${TWIN_DOMAIN:-${PI_HOSTNAME}.local}"
@@ -64,13 +67,8 @@ elif command -v systemctl >/dev/null 2>&1 \
 Stop it first with: sudo systemctl stop $SERVICE_NAME"
 fi
 
-if [[ "$USE_DOCKER" == true ]]; then
-  command -v docker >/dev/null 2>&1 || die \
-    "Docker is not installed. Install it with: curl -sSL https://get.docker.com | sh"
-else
-  command -v python3 >/dev/null 2>&1 || die "python3 is required. Run ./setup.sh first."
-  command -v npm >/dev/null 2>&1 || die "Node.js/npm is required. Run ./setup.sh first."
-fi
+command -v python3 >/dev/null 2>&1 || die "python3 is required. Run ./setup.sh first."
+command -v npm >/dev/null 2>&1 || die "Node.js/npm is required. Run ./setup.sh first."
 if [[ "$USE_HOTSPOT" == true ]]; then
   command -v nmcli >/dev/null 2>&1 || die \
     "NetworkManager is required to create the Wi-Fi hotspot (nmcli was not found)."
@@ -79,11 +77,11 @@ fi
 command -v sudo >/dev/null 2>&1 || die "sudo is required to manage the Wi-Fi hotspot."
 
 plugs_enabled=false
-if [[ "$USE_HOTSPOT" == true && "$USE_DOCKER" == false ]]; then
+if [[ "$USE_HOTSPOT" == true ]]; then
   if ! command -v mosquitto >/dev/null 2>&1; then
-    printf 'Note: smart plugs disabled -- mosquitto is not installed (run ./setup.sh).\n'
+    printf 'Note: smart plugs and VLC room disabled -- mosquitto is not installed (run ./setup.sh).\n'
   elif ! python3 -c 'import paho.mqtt.client' 2>/dev/null; then
-    printf 'Note: smart plugs disabled -- python3-paho-mqtt is not installed (run ./setup.sh).\n'
+    printf 'Note: smart plugs and VLC room disabled -- python3-paho-mqtt is not installed (run ./setup.sh).\n'
   else
     plugs_enabled=true
   fi
@@ -96,14 +94,6 @@ fi
 
 sudo -v || die "Administrator access is required to create the Wi-Fi hotspot."
 
-DOCKER=(docker)
-if [[ "$USE_DOCKER" == true ]] && ! docker info >/dev/null 2>&1; then
-  printf 'Docker requires administrator access; sudo may ask for your password.\n'
-  sudo docker info >/dev/null || die "Could not connect to the Docker service."
-  DOCKER=(sudo docker)
-fi
-
-container_pid=""
 hotspot_created=false
 portal_config_installed=false
 original_port_start=""
@@ -115,12 +105,6 @@ cleanup() {
 
   if [[ -n "$original_port_start" ]]; then
     sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$original_port_start" || true
-  fi
-
-  if [[ -n "$container_pid" ]]; then
-    printf '\nStopping the digital twin...\n'
-    "${DOCKER[@]}" stop --time 10 "$CONTAINER_NAME" >/dev/null 2>&1 || true
-    wait "$container_pid" 2>/dev/null || true
   fi
 
   if [[ -n "$mosquitto_pid" ]]; then
@@ -149,27 +133,23 @@ trap cleanup EXIT INT TERM
 cd "$REPO_DIR"
 
 printf 'Building the digital twin (the first build may take a few minutes)...\n'
-if [[ "$USE_DOCKER" == true ]]; then
-  "${DOCKER[@]}" build --tag "$IMAGE_NAME" .
-else
-  # Skip the build when nothing it reads has changed since the last one,
-  # which keeps boot (and service restarts) quick and offline-safe.
-  stale="$(find frontend model/electronicslab.ifc \
-    \( -path frontend/node_modules -o -path frontend/dist \
-       -o -path frontend/public/electronicslab.frag \
-       -o -path frontend/public/fragments-worker.mjs \) -prune \
-    -o -type f -newer frontend/dist/index.html -print -quit 2>/dev/null || echo missing)"
-  if [[ -f frontend/dist/index.html && -z "$stale" ]]; then
-    printf 'Frontend is up to date; skipping the build.\n'
-  elif ! (
-    cd frontend
-    { [[ -d node_modules ]] || "${RUN_AS_USER[@]}" npm install --no-audit --no-fund; } \
-      && "${RUN_AS_USER[@]}" npm run build
-  ); then
-    # Unattended at boot, an older site beats no site at all.
-    [[ "$service_mode" == true && -f frontend/dist/index.html ]] || die "The frontend build failed."
-    printf 'Warning: the frontend build failed; serving the previous build.\n'
-  fi
+# Skip the build when nothing it reads has changed since the last one,
+# which keeps boot (and service restarts) quick and offline-safe.
+stale="$(find frontend model/electronicslab.ifc \
+  \( -path frontend/node_modules -o -path frontend/dist \
+     -o -path frontend/public/electronicslab.frag \
+     -o -path frontend/public/fragments-worker.mjs \) -prune \
+  -o -type f -newer frontend/dist/index.html -print -quit 2>/dev/null || echo missing)"
+if [[ -f frontend/dist/index.html && -z "$stale" ]]; then
+  printf 'Frontend is up to date; skipping the build.\n'
+elif ! (
+  cd frontend
+  { [[ -d node_modules ]] || "${RUN_AS_USER[@]}" npm install --no-audit --no-fund; } \
+    && "${RUN_AS_USER[@]}" npm run build
+); then
+  # Unattended at boot, an older site beats no site at all.
+  [[ "$service_mode" == true && -f frontend/dist/index.html ]] || die "The frontend build failed."
+  printf 'Warning: the frontend build failed; serving the previous build.\n'
 fi
 
 # The web server calls the radio helper through `sudo -n` to join a new
@@ -192,8 +172,8 @@ if [[ "$USE_HOTSPOT" == true ]]; then
   portal_config_installed=true
 
   sudo install -d -m 0755 "$STATE_DIR"
-  printf 'WIFI_INTERFACE=%q\nHOTSPOT_SSID=%q\nHOTSPOT_PASSWORD=%q\nHOTSPOT_ADDRESS=%q\n' \
-    "$WIFI_INTERFACE" "$HOTSPOT_SSID" "$HOTSPOT_PASSWORD" "$HOTSPOT_ADDRESS" \
+  printf 'WIFI_INTERFACE=%q\nHOTSPOT_SSID=%q\nHOTSPOT_PASSWORD=%q\nHOTSPOT_ADDRESS=%q\nHOTSPOT_EXTRA_ADDRESS=%q\nHOTSPOT_PIN_CLIENT=%q\n' \
+    "$WIFI_INTERFACE" "$HOTSPOT_SSID" "$HOTSPOT_PASSWORD" "$HOTSPOT_ADDRESS" "$HOTSPOT_EXTRA_ADDRESS" "$HOTSPOT_PIN_CLIENT" \
     | sudo tee "$STATE_DIR/hotspot.env" >/dev/null
   sudo chmod 0600 "$STATE_DIR/hotspot.env"
   hotspot_created=true
@@ -230,7 +210,7 @@ if [[ "$USE_HOTSPOT" == true ]]; then
       )
     else
       mosquitto_pid=""
-      printf 'Warning: the MQTT broker failed to start; smart plugs are unavailable.\n'
+      printf 'Warning: the MQTT broker failed to start; smart plugs and the VLC room are unavailable.\n'
     fi
   fi
 
@@ -257,32 +237,16 @@ else
   printf '\nLeave this command running. Press Ctrl+C to stop the site.\n\n'
 fi
 
-if [[ "$USE_DOCKER" == true ]]; then
-  docker_args=()
-  [[ "$USE_HOTSPOT" == true ]] && docker_args=(--env "CAPTIVE_PORTAL_URL=http://$HOTSPOT_ADDRESS/")
-  for address in "${listen_addresses[@]}"; do
-    docker_args+=(--publish "${address}:${PORT}:8000")
-  done
-  "${DOCKER[@]}" run --rm --init \
-    --name "$CONTAINER_NAME" \
-    --restart no \
-    --stop-timeout 10 \
-    "${docker_args[@]}" \
-    "$IMAGE_NAME" &
-  container_pid=$!
-  wait "$container_pid"
-else
-  # The server runs as this user (not root) so it keeps its i2c/video
-  # group access; lowering the privileged-port floor lets it bind :80.
-  # The original value is restored on exit.
-  current_port_start="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
-  if (( PORT < current_port_start )); then
-    original_port_start="$current_port_start"
-    sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$PORT"
-  fi
-  # Foreground, so Ctrl+C reaches Python directly and it releases the
-  # camera before the EXIT trap tears down the hotspot.
-  host_args=()
-  for address in "${listen_addresses[@]}"; do host_args+=(--host "$address"); done
-  "${RUN_AS_USER[@]}" env "${server_env[@]}" python3 pysim/server.py "${host_args[@]}" --port "$PORT"
+# The server runs as this user (not root) so it keeps its i2c/video
+# group access; lowering the privileged-port floor lets it bind :80.
+# The original value is restored on exit.
+current_port_start="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
+if (( PORT < current_port_start )); then
+  original_port_start="$current_port_start"
+  sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$PORT"
 fi
+# Foreground, so Ctrl+C reaches Python directly and it releases the
+# camera before the EXIT trap tears down the hotspot.
+host_args=()
+for address in "${listen_addresses[@]}"; do host_args+=(--host "$address"); done
+"${RUN_AS_USER[@]}" env "${server_env[@]}" python3 pysim/server.py "${host_args[@]}" --port "$PORT"
